@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from . import models
 from .auth import (PERMISSIONS, ROLES, audit, check_lockout, clear_failures, create_session, current_user,
-                   destroy_session, has_perm, hash_password, record_failure, require, validate_password,
-                   verify_password)
+                   destroy_session, has_perm, hash_password, normalize_email, record_failure, require,
+                   validate_email, validate_password, verify_password)
 from .db import Base, SessionLocal, engine, get_db
 from .services import accounting, einvoicing
 from .services.einvoicing import ValidationError
@@ -94,18 +94,18 @@ def _jsonable(o):
 # ------------------------------------------------------------ الدخول والمستخدمين
 
 class LoginIn(BaseModel):
-    username: str
+    email: str
     password: str
 
 
 class SetupIn(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
+    email: str
     full_name: str = ""
     password: str
 
 
 def _user_out(u: models.User):
-    return {"id": u.id, "username": u.username, "full_name": u.full_name, "role": u.role,
+    return {"id": u.id, "email": u.email, "full_name": u.full_name, "role": u.role,
             "role_name": ROLES.get(u.role, u.role), "egs_unit_id": u.egs_unit_id, "active": u.active,
             "permissions": sorted(PERMISSIONS.get(u.role, set()))}
 
@@ -120,27 +120,28 @@ def auth_setup(body: SetupIn, response: Response, db: Session = Depends(get_db))
     """إنشاء حساب المدير الأول (مرة واحدة فقط)."""
     if db.scalar(select(func.count(models.User.id))):
         raise HTTPException(409, "تم إعداد النظام مسبقًا")
-    errs = validate_password(body.password)
+    email = normalize_email(body.email)
+    errs = validate_email(email) + validate_password(body.password)
     if errs:
         raise ValidationError(errs)
-    u = models.User(username=body.username.strip().lower(), full_name=body.full_name,
+    u = models.User(email=email, full_name=body.full_name,
                     password_hash=hash_password(body.password), role="admin")
     db.add(u)
     db.commit()
-    audit(db, u, "user.setup", u.username)
+    audit(db, u, "user.setup", u.email)
     create_session(db, u, response, SECURE_COOKIES)
     return _user_out(u)
 
 
 @app.post("/api/auth/login")
 def login(body: LoginIn, response: Response, db: Session = Depends(get_db)):
-    username = body.username.strip().lower()
-    check_lockout(username)
-    u = db.scalar(select(models.User).where(models.User.username == username))
+    email = normalize_email(body.email)
+    check_lockout(email)
+    u = db.scalar(select(models.User).where(models.User.email == email))
     if not u or not u.active or not verify_password(body.password, u.password_hash):
-        record_failure(username)
-        raise HTTPException(401, "اسم المستخدم أو كلمة المرور غير صحيحة")
-    clear_failures(username)
+        record_failure(email)
+        raise HTTPException(401, "البريد الإلكتروني أو كلمة المرور غير صحيحة")
+    clear_failures(email)
     audit(db, u, "user.login")
     create_session(db, u, response, SECURE_COOKIES)
     return _user_out(u)
@@ -176,7 +177,7 @@ def change_password(body: ChangePasswordIn, user: models.User = Depends(current_
 
 
 class UserIn(BaseModel):
-    username: str = Field(min_length=3, max_length=50)
+    email: str
     full_name: str = ""
     role: str = "cashier"
     egs_unit_id: Optional[int] = None
@@ -193,15 +194,16 @@ def list_users(_=Depends(require("users")), db: Session = Depends(get_db)):
 def create_user(body: UserIn, admin=Depends(require("users")), db: Session = Depends(get_db)):
     if body.role not in ROLES:
         raise ValidationError(["دور غير صحيح"])
-    errs = validate_password(body.password or "")
-    if db.scalar(select(models.User).where(models.User.username == body.username.strip().lower())):
-        errs.append("اسم المستخدم مستخدم مسبقًا")
+    email = normalize_email(body.email)
+    errs = validate_email(email) + validate_password(body.password or "")
+    if db.scalar(select(models.User).where(models.User.email == email)):
+        errs.append("البريد الإلكتروني مسجل لمستخدم آخر")
     if errs:
         raise ValidationError(errs)
-    u = models.User(username=body.username.strip().lower(), full_name=body.full_name, role=body.role,
+    u = models.User(email=email, full_name=body.full_name, role=body.role,
                     egs_unit_id=body.egs_unit_id, active=body.active, password_hash=hash_password(body.password))
     db.add(u)
-    audit(db, admin, "user.create", f"{u.username} ({u.role})")
+    audit(db, admin, "user.create", f"{u.email} ({u.role})")
     db.commit()
     return _user_out(u)
 
@@ -213,6 +215,14 @@ def update_user(uid: int, body: UserIn, admin=Depends(require("users")), db: Ses
         raise ValidationError(["دور غير صحيح"])
     if u.id == admin.id and (body.role != "admin" or not body.active):
         raise ValidationError(["لا يمكنك إزالة صلاحية المدير أو تعطيل حسابك بنفسك"])
+    email = normalize_email(body.email)
+    if email != u.email:
+        errs = validate_email(email)
+        if db.scalar(select(models.User).where(models.User.email == email)):
+            errs.append("البريد الإلكتروني مسجل لمستخدم آخر")
+        if errs:
+            raise ValidationError(errs)
+        u.email = email
     u.full_name, u.role, u.egs_unit_id, u.active = body.full_name, body.role, body.egs_unit_id, body.active
     if body.password:
         errs = validate_password(body.password)
@@ -222,7 +232,7 @@ def update_user(uid: int, body: UserIn, admin=Depends(require("users")), db: Ses
     if not u.active:
         for s in db.scalars(select(models.UserSession).where(models.UserSession.user_id == u.id)):
             db.delete(s)
-    audit(db, admin, "user.update", f"{u.username} ({u.role}, active={u.active})")
+    audit(db, admin, "user.update", f"{u.email} ({u.role}, active={u.active})")
     db.commit()
     return _user_out(u)
 
@@ -449,7 +459,7 @@ def _invoice_out(inv: models.Invoice, full=False):
     d = _row(inv, () if full else ("xml", "cleared_xml", "pih", "zatca_response"))
     d["customer_name"] = inv.customer.name if inv.customer else "عميل نقدي"
     d["unit_name"] = inv.egs_unit.name if inv.egs_unit else ""
-    d["created_by"] = (inv.created_by.full_name or inv.created_by.username) if inv.created_by else ""
+    d["created_by"] = (inv.created_by.full_name or inv.created_by.email) if inv.created_by else ""
     if full:
         d["lines"] = [_row(l) for l in inv.lines]
         d["customer"] = _row(inv.customer) if inv.customer else None

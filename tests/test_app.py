@@ -22,16 +22,16 @@ CUSTOMER = dict(name="عميل", vat_number="399999999800003", street="ش", buil
 def admin():
     with TestClient(app) as c:
         assert c.get("/api/auth/status").json()["needs_setup"] is True
-        r = c.post("/api/auth/setup", json={"username": "Admin", "password": "secret-pass-1"})
+        r = c.post("/api/auth/setup", json={"email": "Admin@Example.com", "full_name": "المدير", "password": "secret-pass-1"})
         assert r.status_code == 200 and r.json()["role"] == "admin"
-        assert c.post("/api/auth/setup", json={"username": "second", "password": "secret-pass-1"}).status_code == 409
+        assert c.post("/api/auth/setup", json={"email": "second@example.com", "password": "secret-pass-1"}).status_code == 409
         assert c.put("/api/company", json=COMPANY).json()["validation_errors"] == []
         yield c
 
 
-def _login(username, password):
+def _login(email, password):
     c = TestClient(app)
-    r = c.post("/api/auth/login", json={"username": username, "password": password})
+    r = c.post("/api/auth/login", json={"email": email, "password": password})
     assert r.status_code == 200, r.text
     return c
 
@@ -78,18 +78,18 @@ def test_units_have_independent_chains(admin):
 
 def test_cashier_permissions(admin):
     units = admin.get("/api/units").json()
-    r = admin.post("/api/users", json={"username": "cashier1", "password": "cashier-pass", "role": "cashier",
+    r = admin.post("/api/users", json={"email": "cashier1@example.com", "full_name": "كاشير", "password": "cashier-pass", "role": "cashier",
                                       "egs_unit_id": units[-1]["id"]})
     assert r.status_code == 200
-    assert admin.post("/api/users", json={"username": "c2", "password": "short", "role": "cashier"}).status_code == 422
-    cash = _login("cashier1", "cashier-pass")
+    assert admin.post("/api/users", json={"email": "not-an-email", "password": "cashier-pass", "role": "cashier"}).status_code == 422
+    cash = _login("cashier1@example.com", "cashier-pass")
     assert cash.get("/api/reports/trial-balance").status_code == 403
     assert cash.get("/api/users").status_code == 403
     assert cash.post("/api/customers", json={"name": "x"}).status_code == 403
     assert cash.post("/api/invoices", json={"subtype": "standard", "lines": [{"name": "x", "quantity": 1, "unit_price": 1}]}).status_code == 403
     inv = cash.post("/api/invoices", json={"subtype": "simplified", "amount_tendered": 50,
                                           "lines": [{"name": "شاي", "quantity": 2, "unit_price": 5}]}).json()
-    assert inv["number"].startswith("JED-") and inv["created_by"] == "cashier1"
+    assert inv["number"].startswith("JED-") and inv["created_by"] == "كاشير"
     mine = cash.get("/api/invoices").json()
     assert [i["id"] for i in mine] == [inv["id"]]           # يرى فواتيره فقط
     other = admin.get("/api/invoices").json()[-1]["id"]
@@ -100,10 +100,10 @@ def test_cashier_permissions(admin):
 def test_login_lockout():
     with TestClient(app) as c:
         for _ in range(5):
-            assert c.post("/api/auth/login", json={"username": "admin", "password": "wrong"}).status_code == 401
-        assert c.post("/api/auth/login", json={"username": "admin", "password": "secret-pass-1"}).status_code == 429
+            assert c.post("/api/auth/login", json={"email": "admin@example.com", "password": "wrong"}).status_code == 401
+        assert c.post("/api/auth/login", json={"email": "ADMIN@example.com", "password": "secret-pass-1"}).status_code == 429
     from app.auth import clear_failures
-    clear_failures("admin")
+    clear_failures("admin@example.com")
 
 
 def test_pdf_a3_with_embedded_xml(admin):

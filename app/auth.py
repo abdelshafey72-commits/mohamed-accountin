@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import hmac
+import re
 import secrets
 import threading
 import time
@@ -45,6 +46,19 @@ def verify_password(password: str, stored: str) -> bool:
         return hmac.compare_digest(calc.hex(), h)
     except Exception:
         return False
+
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def validate_email(email: str) -> list[str]:
+    if not EMAIL_RE.match(email) or len(email) > 254:
+        return ["البريد الإلكتروني غير صحيح"]
+    return []
 
 
 def validate_password(password: str) -> list[str]:
@@ -127,5 +141,5 @@ def require(perm: str):
 
 
 def audit(db: Session, user: User | None, action: str, details: str = ""):
-    db.add(AuditLog(user_id=user.id if user else None, username=user.username if user else "",
+    db.add(AuditLog(user_id=user.id if user else None, username=user.email if user else "",
                     action=action, details=details[:1000]))

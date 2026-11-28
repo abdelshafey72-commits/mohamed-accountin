@@ -26,7 +26,7 @@ function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), 3500);
 }
-const errBox = (errs) => `<div class="alert bad"><strong>تعذر الحفظ:</strong><ul>${errs.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>`;
+const errBox = (errs, title = "تعذر الحفظ:") => `<div class="alert bad"><strong>${title}</strong><ul>${errs.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>`;
 
 function modal(html) { $("#modalBox").innerHTML = html; $("#modal").classList.remove("hidden"); }
 function closeModal() { $("#modal").classList.add("hidden"); }
@@ -695,16 +695,16 @@ async function pageUsers(tab = "users") {
   if (tab === "audit") {
     const log = await api("/api/audit");
     $("#uBody").innerHTML = `<div class="card table-wrap"><table><thead><tr><th>الوقت</th><th>المستخدم</th><th>العملية</th><th>التفاصيل</th></tr></thead>
-      <tbody>${log.map((a) => `<tr><td>${a.at.replace("T", " ").slice(0, 19)}</td><td>${esc(a.username)}</td><td dir="ltr" style="text-align:right">${esc(a.action)}</td><td>${esc(a.details)}</td></tr>`).join("")}</tbody></table></div>`;
+      <tbody>${log.map((a) => `<tr><td>${a.at.replace("T", " ").slice(0, 19)}</td><td dir="ltr" style="text-align:right">${esc(a.username)}</td><td dir="ltr" style="text-align:right">${esc(a.action)}</td><td>${esc(a.details)}</td></tr>`).join("")}</tbody></table></div>`;
   } else {
-    $("#uBody").innerHTML = `<div class="card table-wrap"><table><thead><tr><th>اسم المستخدم</th><th>الاسم</th><th>الدور</th><th>وحدة الفوترة</th><th>الحالة</th><th></th></tr></thead>
-      <tbody>${users.map((u) => `<tr><td dir="ltr" style="text-align:right">${esc(u.username)}</td><td>${esc(u.full_name)}</td><td>${esc(u.role_name)}</td><td>${esc(unitName(u.egs_unit_id))}</td>
+    $("#uBody").innerHTML = `<div class="card table-wrap"><table><thead><tr><th>البريد الإلكتروني</th><th>الاسم</th><th>الدور</th><th>وحدة الفوترة</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${users.map((u) => `<tr><td dir="ltr" style="text-align:right">${esc(u.email)}</td><td>${esc(u.full_name)}</td><td>${esc(u.role_name)}</td><td>${esc(unitName(u.egs_unit_id))}</td>
         <td>${u.active ? `<span class="badge b-ok">نشط</span>` : `<span class="badge b-muted">معطل</span>`}</td><td><button class="btn sm" data-edit="${u.id}">تعديل</button></td></tr>`).join("")}</tbody></table>
       <p class="muted">الصلاحيات: <strong>مدير النظام</strong> كل شيء. <strong>المحاسب</strong> الفواتير والمشتريات والقيود والتقارير. <strong>الكاشير</strong> نقطة البيع والفواتير المبسطة التي أصدرها فقط.</p></div>`;
   }
   const form = (u = {}) => {
     modal(`<h2>${u.id ? "تعديل مستخدم" : "مستخدم جديد"}</h2><div id="mErr"></div><form id="usrForm" class="grid g2">
-      ${field("username", "اسم المستخدم (إنجليزي)", u.username, `required dir="ltr" ${u.id ? "readonly" : ""}`)}${field("full_name", "الاسم الكامل", u.full_name)}
+      ${field("email", "البريد الإلكتروني", u.email, 'type="email" required dir="ltr" autocomplete="off"')}${field("full_name", "الاسم الكامل", u.full_name)}
       <div><label>الدور</label><select name="role">${Object.entries(META.roles).map(([k, v]) => `<option value="${k}" ${u.role === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
       <div><label>وحدة الفوترة الافتراضية</label><select name="egs_unit_id"><option value="">—</option>${units.map((x) => `<option value="${x.id}" ${u.egs_unit_id === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
       ${field("password", u.id ? "كلمة مرور جديدة (اتركها فارغة لعدم التغيير)" : "كلمة المرور (8 أحرف على الأقل)", "", `type="password" autocomplete="new-password" ${u.id ? "" : "required"}`)}
@@ -745,21 +745,21 @@ function authCard(title, sub, fields, btn) {
 function showLogin() {
   ME = null;
   const f = authCard("تسجيل الدخول", "حساب — المحاسبة والفوترة الإلكترونية",
-    `${field("username", "اسم المستخدم", "", 'required autocomplete="username" dir="ltr" autofocus')}${field("password", "كلمة المرور", "", 'type="password" required autocomplete="current-password"')}`, "دخول");
+    `${field("email", "البريد الإلكتروني", "", 'type="email" required autocomplete="email" dir="ltr" autofocus')}${field("password", "كلمة المرور", "", 'type="password" required autocomplete="current-password"')}`, "دخول");
   f.onsubmit = async (e) => {
     e.preventDefault();
-    try { await api("/api/auth/login", { method: "POST", body: formData(f) }); $("#authScreen").classList.add("hidden"); await start(); }
-    catch (err) { $("#aErr").innerHTML = errBox(err.errors); }
+    try { await api("/api/auth/login", { method: "POST", body: formData(f) }); $("#authScreen").classList.add("hidden"); history.replaceState(null, "", "/"); await start(); }
+    catch (err) { $("#aErr").innerHTML = errBox(err.errors, "تعذر تسجيل الدخول:"); }
   };
 }
 function showSetup() {
   const f = authCard("مرحبًا بك في حساب", "أنشئ حساب مدير النظام للبدء",
-    `${field("full_name", "الاسم الكامل")}${field("username", "اسم المستخدم (إنجليزي)", "", 'required dir="ltr" minlength="3"')}
+    `${field("full_name", "الاسم الكامل")}${field("email", "البريد الإلكتروني", "", 'type="email" required dir="ltr" autocomplete="email"')}
      ${field("password", "كلمة المرور (8 أحرف على الأقل)", "", 'type="password" required minlength="8" autocomplete="new-password"')}`, "إنشاء الحساب");
   f.onsubmit = async (e) => {
     e.preventDefault();
     try { await api("/api/auth/setup", { method: "POST", body: formData(f) }); $("#authScreen").classList.add("hidden"); location.hash = "#/zatca"; await start(); }
-    catch (err) { $("#aErr").innerHTML = errBox(err.errors); }
+    catch (err) { $("#aErr").innerHTML = errBox(err.errors, "تعذر إنشاء الحساب:"); }
   };
 }
 
@@ -772,7 +772,7 @@ async function loadUser() {
   $("#envBadge").innerHTML = active.length
     ? `<div>متصل بالهيئة</div><div style="color:#93a79d">${active.length} من ${units.length} وحدة — ${esc(active[0].environment_label)}</div>`
     : `<div>غير مربوط بالهيئة</div>`;
-  $("#userBox").innerHTML = `<div>${esc(ME.full_name || ME.username)}<small>${esc(ME.role_name)}</small></div>
+  $("#userBox").innerHTML = `<div>${esc(ME.full_name || ME.email)}<small>${esc(ME.role_name)}</small></div>
     <div><button id="pwBtn" title="تغيير كلمة المرور">كلمة المرور</button> <button id="logoutBtn">خروج</button></div>`;
   $("#logoutBtn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); showLogin(); };
   $("#pwBtn").onclick = changePassword;
@@ -782,7 +782,10 @@ const routes = { dashboard: pageDashboard, pos: pagePos, invoices: pageInvoices,
   accounts: pageAccounts, reports: () => pageReports(), zatca: pageZatca, users: () => pageUsers() };
 async function router() {
   if (!ME) return;
-  const [, page = ME.role === "cashier" ? "pos" : "dashboard", arg] = location.hash.split("/");
+  const home = ME.role === "cashier" ? "pos" : "dashboard";
+  let [, page = home, arg] = location.hash.split("/");
+  const navLink = document.querySelector(`#nav a[data-page="${page}"]`);
+  if (!routes[page] || (navLink && !can(navLink.dataset.perm))) { page = home; arg = undefined; history.replaceState(null, "", "#/" + home); }
   document.body.classList.remove("receipt-mode");
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page || (page === "invoice" && a.dataset.page === "invoices")));
   app.innerHTML = `<p class="muted">جارٍ التحميل…</p>`;

@@ -59,7 +59,7 @@ class EGSUnit(Base):
 class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
-    username: Mapped[str] = mapped_column(String(50), unique=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True)    # يُستخدم لتسجيل الدخول
     full_name: Mapped[str] = mapped_column(String(100), default="")
     password_hash: Mapped[str] = mapped_column(String(300))
     role: Mapped[str] = mapped_column(String(20), default="cashier")  # admin | accountant | cashier
@@ -83,7 +83,7 @@ class AuditLog(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
-    username: Mapped[str] = mapped_column(String(50), default="")
+    username: Mapped[str] = mapped_column(String(254), default="")   # البريد الإلكتروني وقت العملية
     action: Mapped[str] = mapped_column(String(50))
     details: Mapped[str] = mapped_column(String(1000), default="")
 
