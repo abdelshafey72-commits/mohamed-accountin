@@ -337,6 +337,8 @@ def issue_invoice(db: Session, payload: dict, unit: EGSUnit, user: User | None =
                       vat_total=totals["tax"], total=totals["tax_inclusive"], icv=inv_data.icv, pih=inv_data.pih,
                       invoice_hash=signed.invoice_hash, qr=signed.qr, xml=signed.xml.decode(),
                       amount_tendered=Decimal(str(tendered)) if tendered not in (None, "") else None,
+                      due_date=(payload.get("due_date") or (now.date() + dt.timedelta(days=30)))
+                      if not payload.get("paid", True) else None,
                       status="signed" if official else "local")
         inv.lines = line_rows
         db.add(inv)

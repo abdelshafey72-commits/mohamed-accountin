@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -21,7 +21,8 @@ from .auth import (PERMISSIONS, ROLES, audit, check_lockout, clear_failures, cre
                    destroy_session, has_perm, hash_password, normalize_email, record_failure, require,
                    validate_email, validate_password, verify_password)
 from .db import Base, SessionLocal, engine, get_db
-from .services import accounting, einvoicing
+from .migrate import migrate
+from .services import accounting, einvoicing, excel, quotations, receivables
 from .services.einvoicing import ValidationError
 from .zatca.constants import ENVIRONMENTS, EXEMPTION_REASONS, PAYMENT_MEANS, TAX_CATEGORIES
 from .zatca.qr import parse_tlv, qr_png
@@ -34,6 +35,7 @@ SECURE_COOKIES = os.environ.get("SECURE_COOKIES", "0") == "1"
 @asynccontextmanager
 async def lifespan(_app):
     Base.metadata.create_all(engine)
+    migrate(engine)
     with SessionLocal() as db:
         accounting.seed_chart(db)
         einvoicing.get_company(db)
@@ -389,10 +391,34 @@ class ProductIn(BaseModel):
     stock_qty: Decimal = Decimal("0")
 
 
+class SupplierIn(BaseModel):
+    name: str = Field(min_length=1)
+    vat_number: str = ""
+    crn: str = ""
+    street: str = ""
+    building_number: str = ""
+    district: str = ""
+    city: str = ""
+    postal_code: str = ""
+    country: str = "SA"
+    phone: str = ""
+    email: str = ""
+    payment_terms_days: int = Field(ge=0, default=30)
+
+
 def _crud(model, schema, prefix):
     @app.get(f"/api/{prefix}", name=f"list_{prefix}")
     def list_(_=Depends(require("view")), db: Session = Depends(get_db)):
-        return [_row(o) for o in db.scalars(select(model).order_by(model.id.desc()))]
+        bal = {}
+        if model in (models.Customer, models.Supplier):
+            bal = receivables.balances(db, "customer" if model is models.Customer else "supplier")
+        out = []
+        for o in db.scalars(select(model).order_by(model.id.desc())):
+            d = _row(o)
+            if model in (models.Customer, models.Supplier):
+                d["balance"] = float(bal.get(o.id, 0))
+            out.append(d)
+        return out
 
     @app.post(f"/api/{prefix}", name=f"create_{prefix}")
     def create(body: schema, user=Depends(require("masters")), db: Session = Depends(get_db)):
@@ -414,7 +440,8 @@ def _crud(model, schema, prefix):
     @app.delete(f"/api/{prefix}/{{oid}}", name=f"delete_{prefix}")
     def delete(oid: int, user=Depends(require("masters")), db: Session = Depends(get_db)):
         o = db.get(model, oid) or _404()
-        fk = models.Invoice.customer_id if model is models.Customer else models.InvoiceLine.product_id
+        fk = {models.Customer: models.Invoice.customer_id, models.Supplier: models.Purchase.supplier_id,
+              models.Product: models.InvoiceLine.product_id}[model]
         if db.scalar(select(func.count()).where(fk == oid)):
             raise HTTPException(409, "لا يمكن الحذف لوجود فواتير مرتبطة")
         audit(db, user, f"{prefix}.delete", o.name)
@@ -425,6 +452,7 @@ def _crud(model, schema, prefix):
 
 _crud(models.Customer, CustomerIn, "customers")
 _crud(models.Product, ProductIn, "products")
+_crud(models.Supplier, SupplierIn, "suppliers")
 
 
 # ------------------------------------------------------------ الفواتير
@@ -452,11 +480,16 @@ class InvoiceIn(BaseModel):
     note: str = ""
     submit: bool = True
     amount_tendered: Optional[Decimal] = None
+    due_date: Optional[dt.date] = None
     lines: list[LineIn]
 
 
 def _invoice_out(inv: models.Invoice, full=False):
     d = _row(inv, () if full else ("xml", "cleared_xml", "pih", "zatca_response"))
+    from sqlalchemy.orm import object_session
+    outstanding = receivables.invoice_outstanding(object_session(inv), inv)
+    d["outstanding"] = float(outstanding)
+    d["payment_state"] = receivables.payment_state(inv.total, outstanding) if not inv.paid else "paid"
     d["customer_name"] = inv.customer.name if inv.customer else "عميل نقدي"
     d["unit_name"] = inv.egs_unit.name if inv.egs_unit else ""
     d["created_by"] = (inv.created_by.full_name or inv.created_by.email) if inv.created_by else ""
@@ -568,7 +601,9 @@ def get_alerts(user=Depends(require("view")), db: Session = Depends(get_db)):
 
 class PurchaseIn(BaseModel):
     date: dt.date
-    supplier_name: str = Field(min_length=1)
+    supplier_id: Optional[int] = None
+    due_date: Optional[dt.date] = None
+    supplier_name: str = ""
     supplier_vat: str = ""
     reference: str = ""
     description: str = ""
@@ -584,6 +619,9 @@ def list_purchases(_=Depends(require("purchases")), db: Session = Depends(get_db
     for p in db.scalars(select(models.Purchase).order_by(models.Purchase.id.desc())):
         d = _row(p)
         d["account_name"] = p.account.name
+        o = receivables.purchase_outstanding(db, p)
+        d["outstanding"] = float(o)
+        d["payment_state"] = receivables.payment_state(p.total, o) if not p.paid else "paid"
         out.append(d)
     return out
 
@@ -592,7 +630,17 @@ def list_purchases(_=Depends(require("purchases")), db: Session = Depends(get_db
 def create_purchase(body: PurchaseIn, user=Depends(require("purchases")), db: Session = Depends(get_db)):
     if not db.get(models.Account, body.account_id):
         _404()
-    p = models.Purchase(**body.model_dump(), total=body.net + body.vat)
+    data = body.model_dump()
+    if body.supplier_id:
+        sup = db.get(models.Supplier, body.supplier_id) or _404()
+        data["supplier_name"], data["supplier_vat"] = sup.name, data["supplier_vat"] or sup.vat_number
+        if not body.paid and not body.due_date:
+            data["due_date"] = body.date + dt.timedelta(days=sup.payment_terms_days or 0)
+    elif not body.supplier_name.strip():
+        raise ValidationError(["اختر المورد أو اكتب اسمه"])
+    elif not body.paid:
+        raise ValidationError(["المشتريات الآجلة تتطلب اختيار مورد مسجل لمتابعة رصيده"])
+    p = models.Purchase(**data, total=body.net + body.vat)
     db.add(p)
     db.flush()
     db.refresh(p)
@@ -643,6 +691,8 @@ class JournalLineIn(BaseModel):
     account_id: int
     debit: Decimal = Field(ge=0, default=Decimal("0"))
     credit: Decimal = Field(ge=0, default=Decimal("0"))
+    customer_id: Optional[int] = None
+    supplier_id: Optional[int] = None
 
 
 class JournalIn(BaseModel):
@@ -655,7 +705,8 @@ class JournalIn(BaseModel):
 def create_journal(body: JournalIn, user=Depends(require("journal")), db: Session = Depends(get_db)):
     if len(body.lines) < 2:
         raise ValidationError(["القيد يحتاج سطرين على الأقل"])
-    lines = [(db.get(models.Account, l.account_id) or _404(), l.debit, l.credit) for l in body.lines]
+    lines = [(db.get(models.Account, l.account_id) or _404(), l.debit, l.credit,
+              {"customer_id": l.customer_id, "supplier_id": l.supplier_id}) for l in body.lines]
     try:
         e = accounting.post_entry(db, body.date, body.description, lines)
     except ValueError as ex:
@@ -719,6 +770,205 @@ def dashboard(user=Depends(current_user), db: Session = Depends(get_db)):
     out.update(invoice_status_counts=counts, invoices_count=sum(counts.values()),
                today_sales=t_sum, today_count=t_count)
     return _jsonable(out)
+
+
+# ------------------------------------------------------------ السندات والذمم
+
+class AllocationIn(BaseModel):
+    id: int
+    amount: Decimal = Field(ge=0)
+
+
+class VoucherIn(BaseModel):
+    kind: str
+    date: Optional[dt.date] = None
+    customer_id: Optional[int] = None
+    supplier_id: Optional[int] = None
+    amount: Decimal = Field(gt=0)
+    method: str = "cash"
+    reference: str = ""
+    notes: str = ""
+    allocations: Optional[list[AllocationIn]] = None
+
+
+def _voucher_out(v: models.Voucher):
+    d = _row(v)
+    d["party_name"] = v.customer.name if v.customer else (v.supplier.name if v.supplier else "")
+    d["account_name"] = v.account.name
+    d["allocations"] = [{"number": a.invoice.number if a.invoice else (a.purchase.reference or f"P-{a.purchase.id}"),
+                         "amount": float(a.amount)} for a in v.allocations]
+    d["unallocated"] = float(v.amount - sum((a.amount for a in v.allocations), Decimal("0")))
+    return d
+
+
+@app.get("/api/vouchers")
+def list_vouchers(kind: Optional[str] = None, _=Depends(require("sales")), db: Session = Depends(get_db)):
+    q = select(models.Voucher).order_by(models.Voucher.id.desc()).limit(500)
+    if kind:
+        q = q.where(models.Voucher.kind == kind)
+    return [_voucher_out(v) for v in db.scalars(q)]
+
+
+@app.post("/api/vouchers")
+def create_voucher(body: VoucherIn, user=Depends(require("sales")), db: Session = Depends(get_db)):
+    data = body.model_dump()
+    v = receivables.create_voucher(db, data, user)
+    audit(db, user, f"voucher.{body.kind}", f"{v.number} {v.amount}")
+    db.commit()
+    return _voucher_out(v)
+
+
+@app.get("/api/vouchers/{vid}")
+def get_voucher(vid: int, _=Depends(require("sales")), db: Session = Depends(get_db)):
+    v = db.get(models.Voucher, vid) or _404()
+    d = _voucher_out(v)
+    d["company"] = _row(einvoicing.get_company(db))
+    return d
+
+
+@app.get("/api/customers/{cid}/open-invoices")
+def customer_open_invoices(cid: int, _=Depends(require("sales")), db: Session = Depends(get_db)):
+    return _jsonable(receivables.open_invoices(db, cid))
+
+
+@app.get("/api/suppliers/{sid}/open-purchases")
+def supplier_open_purchases(sid: int, _=Depends(require("sales")), db: Session = Depends(get_db)):
+    return _jsonable(receivables.open_purchases(db, sid))
+
+
+@app.get("/api/customers/{cid}/statement")
+def customer_statement(cid: int, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                       _=Depends(require("sales")), db: Session = Depends(get_db)):
+    c = db.get(models.Customer, cid) or _404()
+    f, t = _dates(date_from, date_to)
+    st = receivables.statement(db, customer_id=cid, date_from=f, date_to=t)
+    return _jsonable({**st, "party": _row(c), "kind": "customer", "company": _row(einvoicing.get_company(db)),
+                      "date_from": f, "date_to": t})
+
+
+@app.get("/api/suppliers/{sid}/statement")
+def supplier_statement(sid: int, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                       _=Depends(require("sales")), db: Session = Depends(get_db)):
+    s_ = db.get(models.Supplier, sid) or _404()
+    f, t = _dates(date_from, date_to)
+    st = receivables.statement(db, supplier_id=sid, date_from=f, date_to=t)
+    return _jsonable({**st, "party": _row(s_), "kind": "supplier", "company": _row(einvoicing.get_company(db)),
+                      "date_from": f, "date_to": t})
+
+
+@app.get("/api/reports/aging")
+def r_aging(kind: str = "customer", as_of: Optional[str] = None, _=Depends(require("reports")),
+            db: Session = Depends(get_db)):
+    if kind not in ("customer", "supplier"):
+        raise HTTPException(400, "نوع غير صحيح")
+    return _jsonable(receivables.aging(db, kind, _dates(None, as_of)[1]))
+
+
+# ------------------------------------------------------------ عروض الأسعار
+
+class QuotationIn(BaseModel):
+    customer_id: Optional[int] = None
+    date: Optional[dt.date] = None
+    valid_until: Optional[dt.date] = None
+    status: str = "draft"
+    notes: str = ""
+    terms: str = ""
+    lines: list[LineIn]
+
+
+class ConvertIn(BaseModel):
+    subtype: str = "standard"
+    egs_unit_id: Optional[int] = None
+    paid: bool = False
+    payment_means: str = "30"
+    due_date: Optional[dt.date] = None
+
+
+def _quotation_out(q: models.Quotation, full=False):
+    d = _row(q)
+    d["customer_name"] = q.customer.name if q.customer else "—"
+    d["status_name"] = quotations.STATUSES.get(q.status, q.status)
+    if full:
+        d["lines"] = [_row(l) for l in q.lines]
+        d["customer"] = _row(q.customer) if q.customer else None
+    return d
+
+
+@app.get("/api/quotations")
+def list_quotations(_=Depends(require("sales")), db: Session = Depends(get_db)):
+    return [_quotation_out(q) for q in db.scalars(select(models.Quotation).order_by(models.Quotation.id.desc()))]
+
+
+@app.post("/api/quotations")
+def create_quotation(body: QuotationIn, user=Depends(require("sales")), db: Session = Depends(get_db)):
+    q = quotations.save_quotation(db, body.model_dump(), user)
+    audit(db, user, "quotation.create", f"{q.number} {q.total}")
+    db.commit()
+    return _quotation_out(q, full=True)
+
+
+@app.get("/api/quotations/{qid}")
+def get_quotation(qid: int, _=Depends(require("sales")), db: Session = Depends(get_db)):
+    q = db.get(models.Quotation, qid) or _404()
+    d = _quotation_out(q, full=True)
+    d["company"] = _row(einvoicing.get_company(db))
+    return d
+
+
+@app.put("/api/quotations/{qid}")
+def update_quotation(qid: int, body: QuotationIn, user=Depends(require("sales")), db: Session = Depends(get_db)):
+    q = db.get(models.Quotation, qid) or _404()
+    quotations.save_quotation(db, body.model_dump(), user, q)
+    audit(db, user, "quotation.update", q.number)
+    db.commit()
+    return _quotation_out(q, full=True)
+
+
+@app.post("/api/quotations/{qid}/convert")
+def convert_quotation(qid: int, body: ConvertIn, user=Depends(require("sales")), db: Session = Depends(get_db)):
+    q = db.get(models.Quotation, qid) or _404()
+    inv = quotations.convert_to_invoice(db, q, body.subtype, _resolve_unit(db, user, body.egs_unit_id), user,
+                                        body.paid, body.payment_means, body.due_date)
+    audit(db, user, "quotation.convert", f"{q.number} → {inv.number}")
+    db.commit()
+    db.refresh(inv)
+    return _invoice_out(inv, full=True)
+
+
+# ------------------------------------------------------------ Excel
+
+def _entity(entity: str):
+    if entity not in excel.FIELDS:
+        raise HTTPException(404, "غير موجود")
+    return entity
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@app.get("/api/excel/{entity}/template")
+def excel_template(entity: str, _=Depends(require("masters"))):
+    return Response(excel.template(_entity(entity)), media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{entity}-template.xlsx"'})
+
+
+@app.get("/api/excel/{entity}/export")
+def excel_export(entity: str, _=Depends(require("masters")), db: Session = Depends(get_db)):
+    return Response(excel.export(db, _entity(entity)), media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{entity}-{dt.date.today()}.xlsx"'})
+
+
+@app.post("/api/excel/{entity}/import")
+async def excel_import(entity: str, dry_run: bool = True, file: UploadFile = File(...),
+                       user=Depends(require("masters")), db: Session = Depends(get_db)):
+    content = await file.read()
+    if len(content) > 10 * 1024 * 1024:
+        raise ValidationError(["حجم الملف أكبر من 10 ميجابايت"])
+    r = excel.import_file(db, _entity(entity), file.filename or "", content, dry_run)
+    if not dry_run and r.get("ok"):
+        audit(db, user, f"import.{entity}", f"created={r['created']} updated={r['updated']}")
+        db.commit()
+    return r
 
 
 # ------------------------------------------------------------ الواجهة

@@ -137,6 +137,7 @@ class Invoice(Base):
     issue_time: Mapped[str] = mapped_column(String(8))
     payment_means: Mapped[str] = mapped_column(String(5), default="10")
     paid: Mapped[bool] = mapped_column(Boolean, default=True)  # نقدًا أم آجل
+    due_date: Mapped[dt.date | None] = mapped_column(Date)       # تاريخ الاستحقاق للفواتير الآجلة
     billing_reference: Mapped[str] = mapped_column(String(50), default="")
     reason: Mapped[str] = mapped_column(String(500), default="")
     note: Mapped[str] = mapped_column(String(500), default="")
@@ -188,8 +189,10 @@ class Purchase(Base):
     __tablename__ = "purchases"
     id: Mapped[int] = mapped_column(primary_key=True)
     date: Mapped[dt.date] = mapped_column(Date)
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"))
     supplier_name: Mapped[str] = mapped_column(String(200))
     supplier_vat: Mapped[str] = mapped_column(String(15), default="")
+    due_date: Mapped[dt.date | None] = mapped_column(Date)
     reference: Mapped[str] = mapped_column(String(50), default="")
     description: Mapped[str] = mapped_column(String(500), default="")
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
@@ -198,6 +201,7 @@ class Purchase(Base):
     total: Mapped[Decimal] = mapped_column(Money)
     paid: Mapped[bool] = mapped_column(Boolean, default=True)
     account: Mapped["Account"] = relationship()
+    supplier: Mapped["Supplier | None"] = relationship()
 
 
 class Account(Base):
@@ -226,4 +230,102 @@ class JournalLine(Base):
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
     debit: Mapped[Decimal] = mapped_column(Money, default=0)
     credit: Mapped[Decimal] = mapped_column(Money, default=0)
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"), index=True)
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"), index=True)
     account: Mapped[Account] = relationship()
+
+
+class Supplier(Base):
+    """الموردون."""
+    __tablename__ = "suppliers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    vat_number: Mapped[str] = mapped_column(String(15), default="")
+    crn: Mapped[str] = mapped_column(String(20), default="")
+    street: Mapped[str] = mapped_column(String(200), default="")
+    building_number: Mapped[str] = mapped_column(String(4), default="")
+    district: Mapped[str] = mapped_column(String(100), default="")
+    city: Mapped[str] = mapped_column(String(100), default="")
+    postal_code: Mapped[str] = mapped_column(String(10), default="")
+    country: Mapped[str] = mapped_column(String(2), default="SA")
+    phone: Mapped[str] = mapped_column(String(30), default="")
+    email: Mapped[str] = mapped_column(String(100), default="")
+    payment_terms_days: Mapped[int] = mapped_column(Integer, default=30)
+
+
+class Voucher(Base):
+    """سندات القبض (من العملاء) والصرف (للموردين)."""
+    __tablename__ = "vouchers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(30), unique=True)
+    kind: Mapped[str] = mapped_column(String(10))                   # receipt | payment
+    date: Mapped[dt.date] = mapped_column(Date)
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"))
+    supplier_id: Mapped[int | None] = mapped_column(ForeignKey("suppliers.id"))
+    amount: Mapped[Decimal] = mapped_column(Money)
+    method: Mapped[str] = mapped_column(String(10), default="cash")  # cash | bank | card
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))  # الصندوق أو البنك
+    reference: Mapped[str] = mapped_column(String(100), default="")
+    notes: Mapped[str] = mapped_column(String(500), default="")
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
+    customer: Mapped[Customer | None] = relationship()
+    supplier: Mapped[Supplier | None] = relationship()
+    account: Mapped[Account] = relationship()
+    allocations: Mapped[list["VoucherAllocation"]] = relationship(cascade="all, delete-orphan")
+
+
+class VoucherAllocation(Base):
+    """توزيع مبلغ السند على الفواتير (يدعم الدفعات الجزئية)."""
+    __tablename__ = "voucher_allocations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    voucher_id: Mapped[int] = mapped_column(ForeignKey("vouchers.id"))
+    invoice_id: Mapped[int | None] = mapped_column(ForeignKey("invoices.id"), index=True)
+    purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), index=True)
+    amount: Mapped[Decimal] = mapped_column(Money)
+    invoice: Mapped["Invoice | None"] = relationship()
+    purchase: Mapped["Purchase | None"] = relationship()
+
+
+class Quotation(Base):
+    """عروض الأسعار."""
+    __tablename__ = "quotations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(30), unique=True)
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"))
+    date: Mapped[dt.date] = mapped_column(Date)
+    valid_until: Mapped[dt.date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft|sent|accepted|rejected|invoiced
+    notes: Mapped[str] = mapped_column(String(1000), default="")
+    terms: Mapped[str] = mapped_column(String(2000), default="")
+    subtotal: Mapped[Decimal] = mapped_column(Money, default=0)
+    vat_total: Mapped[Decimal] = mapped_column(Money, default=0)
+    total: Mapped[Decimal] = mapped_column(Money, default=0)
+    invoice_id: Mapped[int | None] = mapped_column(ForeignKey("invoices.id"))
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
+    customer: Mapped[Customer | None] = relationship()
+    lines: Mapped[list["QuotationLine"]] = relationship(cascade="all, delete-orphan", order_by="QuotationLine.id")
+
+
+class QuotationLine(Base):
+    __tablename__ = "quotation_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    quotation_id: Mapped[int] = mapped_column(ForeignKey("quotations.id"))
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 3))
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    discount: Mapped[Decimal] = mapped_column(Money, default=0)
+    tax_category: Mapped[str] = mapped_column(String(1), default="S")
+    tax_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=15)
+    exemption_code: Mapped[str] = mapped_column(String(20), default="")
+    net: Mapped[Decimal] = mapped_column(Money)
+    vat: Mapped[Decimal] = mapped_column(Money)
+
+
+class Counter(Base):
+    """عدادات ترقيم المستندات (سندات، عروض أسعار...)."""
+    __tablename__ = "counters"
+    key: Mapped[str] = mapped_column(String(30), primary_key=True)
+    value: Mapped[int] = mapped_column(Integer, default=0)

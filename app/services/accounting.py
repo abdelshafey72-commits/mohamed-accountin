@@ -49,16 +49,20 @@ def acc(db: Session, code: str) -> Account:
 
 
 def post_entry(db: Session, date, description, lines, source="manual", source_id=None) -> JournalEntry:
-    """lines: [(account, debit, credit)]"""
-    total_d = sum((Decimal(str(d)) for _, d, _ in lines), D0)
-    total_c = sum((Decimal(str(c)) for _, _, c in lines), D0)
+    """lines: [(account, debit, credit)] أو [(account, debit, credit, {"customer_id": .., "supplier_id": ..})]"""
+    total_d = sum((Decimal(str(l[1])) for l in lines), D0)
+    total_c = sum((Decimal(str(l[2])) for l in lines), D0)
     if total_d != total_c:
         raise ValueError(f"القيد غير متوازن: مدين {total_d} ≠ دائن {total_c}")
     entry = JournalEntry(date=date, description=description, source=source, source_id=source_id)
-    for account, d, c in lines:
+    for line in lines:
+        account, d, c = line[:3]
+        partner = line[3] if len(line) > 3 else {}
         if Decimal(str(d)) == 0 and Decimal(str(c)) == 0:
             continue
-        entry.lines.append(JournalLine(account_id=account.id, debit=d, credit=c))
+        entry.lines.append(JournalLine(account_id=account.id, debit=d, credit=c,
+                                       customer_id=partner.get("customer_id"),
+                                       supplier_id=partner.get("supplier_id")))
     db.add(entry)
     return entry
 
@@ -74,16 +78,17 @@ def post_invoice(db: Session, inv: Invoice):
     sales, vat_out, returns = acc(db, "4101"), acc(db, "2201"), acc(db, "4102")
     label = {"invoice": "فاتورة مبيعات", "credit": "إشعار دائن", "debit": "إشعار مدين"}[inv.doc_type]
     desc = f"{label} رقم {inv.number}"
+    partner = {"customer_id": inv.customer_id}
     if inv.doc_type == "credit":
-        lines = [(returns, inv.subtotal, 0), (vat_out, inv.vat_total, 0), (cash, 0, inv.total)]
+        lines = [(returns, inv.subtotal, 0), (vat_out, inv.vat_total, 0), (cash, 0, inv.total, partner)]
     else:
-        lines = [(cash, inv.total, 0), (sales, 0, inv.subtotal), (vat_out, 0, inv.vat_total)]
+        lines = [(cash, inv.total, 0, partner), (sales, 0, inv.subtotal), (vat_out, 0, inv.vat_total)]
     post_entry(db, inv.issue_date, desc, lines, "invoice", inv.id)
 
 
 def post_purchase(db: Session, p: Purchase):
     credit_acc = acc(db, "1101") if p.paid else acc(db, "2101")
-    lines = [(p.account, p.net, 0), (acc(db, "1401"), p.vat, 0), (credit_acc, 0, p.total)]
+    lines = [(p.account, p.net, 0), (acc(db, "1401"), p.vat, 0), (credit_acc, 0, p.total, {"supplier_id": p.supplier_id})]
     post_entry(db, p.date, f"مشتريات من {p.supplier_name} {p.reference}".strip(), lines, "purchase", p.id)
 
 
