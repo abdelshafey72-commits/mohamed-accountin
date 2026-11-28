@@ -363,7 +363,7 @@ def submit_invoice(db: Session, inv: Invoice) -> Invoice:
     unit = inv.egs_unit
     creds = production_credentials(unit)
     if not creds:
-        raise ValidationError(["وحدة الفوترة غير مسجلة لدى الهيئة بعد. أكمل الربط من صفحة «الربط مع الهيئة»"])
+        raise ValidationError(["وحدة الفوترة غير مسجلة لدى الهيئة بعد. أكمل الربط من صفحة «الإعدادات»"])
     if inv.status in ("cleared", "reported", "warning"):
         return inv
     if inv.status == "local":

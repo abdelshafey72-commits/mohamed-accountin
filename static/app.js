@@ -59,7 +59,7 @@ async function pageDashboard() {
   const sc = d.invoice_status_counts;
   app.innerHTML = `
     <h1>لوحة التحكم</h1>
-    ${can("settings") && !d.company_ready ? `<div class="alert warn">أكمل بيانات المنشأة أولًا من صفحة <a href="#/zatca">الربط مع الهيئة</a>.</div>` : ""}
+    ${can("settings") && !d.company_ready ? `<div class="alert warn">أكمل بيانات المنشأة أولًا من صفحة <a href="#/zatca">الإعدادات</a>.</div>` : ""}
     ${can("settings") && d.units_active < d.units_total ? `<div class="alert info">${d.units_total - d.units_active} من وحدات الفوترة غير مربوطة بالهيئة. فواتيرها تُوقَّع محليًا ولا تُرسل. <a href="#/zatca">أكمل الربط</a></div>` : ""}
     <div class="grid g4">
       <div class="card stat"><div class="label">مبيعات اليوم</div><div class="value">${money(d.today_sales)}</div><div class="muted">${d.today_count} فاتورة</div></div>
@@ -484,7 +484,8 @@ const UST = { not_started: ["غير مربوطة", "b-muted"], failed: ["فشل 
 async function pageZatca() {
   const [c, units] = await Promise.all([api("/api/company"), api("/api/units")]);
   app.innerHTML = `
-    <h1>الربط مع الهيئة والفروع</h1>
+    <h1>الإعدادات</h1>
+    <p class="muted">بيانات المنشأة، ووحدات الفوترة، والربط مع هيئة الزكاة والضريبة والجمارك (فاتورة).</p>
     <div class="card"><h2>1. بيانات المنشأة (البائع)</h2><div id="cErr"></div>
       ${c.validation_errors.length ? `<div class="alert warn"><ul>${c.validation_errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul></div>` : ""}
       <form id="cForm" class="grid g3">
@@ -496,7 +497,7 @@ async function pageZatca() {
         <div style="align-self:end"><button class="btn primary">حفظ البيانات</button></div>
       </form></div>
     <div class="card">
-      <div class="toolbar"><h2>2. وحدات الفوترة (الفروع والأجهزة)</h2><button class="btn" id="addUnit">+ وحدة جديدة</button></div>
+      <div class="toolbar"><h2>2. وحدات الفوترة والربط مع الهيئة</h2><button class="btn" id="addUnit">+ وحدة جديدة</button></div>
       <p class="muted">لكل جهاز أو فرع يُصدر فواتير وحدةٌ مستقلة لها شهادتها من الهيئة، وتسلسل فواتيرها (ICV/PIH)، وبادئة ترقيم خاصة بها.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>الوحدة</th><th>الفرع</th><th>البادئة</th><th class="num">عدد الفواتير</th><th>البيئة</th><th>الحالة</th><th></th></tr></thead>
