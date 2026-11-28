@@ -1,3 +1,5 @@
+@font-face { font-family: "Plex Arabic"; src: url("/static/fonts/plex-arabic-400.woff") format("woff"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Plex Arabic"; src: url("/static/fonts/plex-arabic-700.woff") format("woff"); font-weight: 600 700; font-display: swap; }
 :root {
   --bg: #f5f6f4;
   --surface: #ffffff;
@@ -16,7 +18,7 @@
 }
 * { box-sizing: border-box; }
 body {
-  margin: 0; font-family: "IBM Plex Sans Arabic", Tahoma, sans-serif; background: var(--bg); color: var(--ink);
+  margin: 0; font-family: "Plex Arabic", Tahoma, sans-serif; background: var(--bg); color: var(--ink);
   display: flex; min-height: 100vh; font-size: 15px;
 }
 .sidebar {
@@ -29,7 +31,7 @@ body {
 nav a { display: block; padding: 9px 12px; border-radius: 8px; color: #cfdcd5; text-decoration: none; margin-bottom: 2px; }
 nav a:hover { background: #1c3529; }
 nav a.active { background: var(--brand); color: #fff; }
-.env-badge { margin-top: auto; font-size: 12px; padding: 10px; border-radius: 8px; background: #1c3529; line-height: 1.6; }
+.env-badge { margin-top: auto; margin-bottom: 8px; font-size: 12px; padding: 10px; border-radius: 8px; background: #1c3529; line-height: 1.6; }
 main { flex: 1; padding: 28px 32px; max-width: 1200px; min-width: 0; }
 h1 { font-size: 24px; margin: 0 0 18px; }
 h2 { font-size: 18px; margin: 0 0 12px; }
@@ -94,3 +96,40 @@ pre.json { background: #f6f7f5; padding: 12px; border-radius: 8px; overflow: aut
   .no-print, .sidebar { display: none !important; } main { padding: 0; } body { background: #fff; }
   .inv-paper { border: 0; padding: 0; }
 }
+
+/* الدخول */
+.auth { position: fixed; inset: 0; background: var(--bg); display: grid; place-items: center; z-index: 80; padding: 16px; }
+.auth .card { width: min(400px, 100%); }
+.auth .logo { width: 48px; height: 48px; border-radius: 11px; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 24px; margin-bottom: 12px; }
+.user-box { font-size: 13px; padding: 10px; border-top: 1px solid #2a4236; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.user-box small { display: block; color: #93a79d; }
+.user-box button { background: none; border: 1px solid #2f4a3d; color: #cfdcd5; border-radius: 6px; padding: 4px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+.alerts .alert { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-bottom: 8px; }
+
+/* نقطة البيع */
+.pos { display: grid; grid-template-columns: 1fr 380px; gap: 16px; align-items: start; }
+.pos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.pos-item { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 14px 10px; cursor: pointer; text-align: center; font: inherit; color: var(--ink); min-height: 86px; }
+.pos-item:hover { border-color: var(--brand); background: var(--brand-soft); }
+.pos-item strong { display: block; margin-bottom: 6px; font-size: 14px; }
+.pos-item span { color: var(--brand); font-weight: 700; }
+.cart { position: sticky; top: 16px; }
+.cart-line { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.qty { display: inline-flex; align-items: center; gap: 4px; }
+.qty button { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; font: inherit; }
+.pay-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.pay-btns .btn { justify-content: center; padding: 14px; font-size: 16px; }
+.big-total { font-size: 28px; font-weight: 700; text-align: center; margin: 12px 0; font-variant-numeric: tabular-nums; }
+
+/* الإيصال الحراري 80 مم */
+body.receipt-mode { background: #fff; display: block; }
+body.receipt-mode .sidebar { display: none; }
+body.receipt-mode main { padding: 0; max-width: none; }
+.receipt { width: 76mm; margin: 0 auto; padding: 4mm 2mm; font-size: 12px; color: #000; }
+.receipt h2 { font-size: 15px; text-align: center; margin: 0 0 4px; }
+.receipt .c { text-align: center; }
+.receipt hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
+.receipt table td, .receipt table th { padding: 2px 0; border: 0; font-size: 12px; background: none; color: #000; }
+.receipt .qr { display: block; width: 40mm; height: 40mm; margin: 6px auto; }
+@media print { body.receipt-mode .no-print { display: none !important; } @page { margin: 0; } }
+@media (max-width: 900px) { .pos { grid-template-columns: 1fr; } .user-box { border: 0; } }

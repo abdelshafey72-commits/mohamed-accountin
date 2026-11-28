@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>{{ title_ar }} {{ inv.number }}</title>
+<style>
+  @font-face { font-family: "Plex Arabic"; src: url("{{ fonts }}/plex-arabic-400.woff"); font-weight: 400; }
+  @font-face { font-family: "Plex Arabic"; src: url("{{ fonts }}/plex-arabic-700.woff"); font-weight: 700; }
+  @page { size: A4; margin: 16mm 14mm; @bottom-center { content: counter(page) " / " counter(pages); font-family: "Plex Arabic"; font-size: 8pt; color: #666; } }
+  body { font-family: "Plex Arabic"; font-size: 9.5pt; color: #111; }
+  .head { display: flex; justify-content: space-between; border-bottom: 2px solid #111; padding-bottom: 10px; margin-bottom: 12px; }
+  h1 { font-size: 17pt; margin: 0 0 2px; } .en { color: #555; font-size: 9pt; direction: ltr; }
+  .qr { width: 34mm; height: 34mm; }
+  table { width: 100%; border-collapse: collapse; }
+  .kv td { padding: 2px 0; vertical-align: top; } .kv td:first-child { color: #555; width: 32mm; }
+  .parties { display: flex; gap: 10mm; margin-bottom: 12px; } .parties > div { flex: 1; border: 1px solid #ccc; border-radius: 4px; padding: 8px; }
+  .parties h3 { margin: 0 0 4px; font-size: 10.5pt; }
+  .lines th { background: #eee; font-weight: 700; padding: 5px; text-align: right; font-size: 8.5pt; }
+  .lines td { padding: 5px; border-bottom: 1px solid #ddd; }
+  .num { text-align: left; direction: ltr; }
+  .totals { width: 85mm; margin-top: 10px; margin-inline-start: auto; }
+  .totals td { padding: 3px 0; } .grand td { font-weight: 700; font-size: 11pt; border-top: 2px solid #111; padding-top: 6px; }
+  .foot { margin-top: 18px; color: #666; font-size: 8pt; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1>{{ title_ar }}</h1>
+      <div class="en">{{ title_en }}</div>
+      <table class="kv" style="margin-top:8px">
+        <tr><td>رقم الفاتورة</td><td>{{ inv.number }}</td></tr>
+        <tr><td>تاريخ الإصدار</td><td>{{ inv.issue_date }} {{ inv.issue_time }}</td></tr>
+        {% if inv.billing_reference %}<tr><td>الفاتورة الأصلية</td><td>{{ inv.billing_reference }}</td></tr>
+        <tr><td>سبب الإشعار</td><td>{{ inv.reason }}</td></tr>{% endif %}
+        <tr><td>المعرّف الفريد</td><td style="font-size:7.5pt">{{ inv.uuid }}</td></tr>
+      </table>
+    </div>
+    <img class="qr" src="{{ qr_data_uri }}">
+  </div>
+
+  <div class="parties">
+    <div><h3>البائع</h3><table class="kv">
+      <tr><td>الاسم</td><td>{{ c.name }}</td></tr>
+      <tr><td>الرقم الضريبي</td><td>{{ c.vat_number }}</td></tr>
+      <tr><td>السجل التجاري</td><td>{{ c.crn }}</td></tr>
+      <tr><td>العنوان</td><td>{{ [c.building_number, c.street, c.district, c.city, c.postal_code] | select | join("، ") }}</td></tr>
+    </table></div>
+    <div><h3>المشتري</h3><table class="kv">
+      {% if cu %}
+      <tr><td>الاسم</td><td>{{ cu.name }}</td></tr>
+      {% if cu.vat_number %}<tr><td>الرقم الضريبي</td><td>{{ cu.vat_number }}</td></tr>{% endif %}
+      {% if cu.id_value and not cu.vat_number %}<tr><td>رقم الهوية/السجل</td><td>{{ cu.id_value }}</td></tr>{% endif %}
+      <tr><td>العنوان</td><td>{{ [cu.building_number, cu.street, cu.district, cu.city, cu.postal_code] | select | join("، ") }}</td></tr>
+      {% else %}<tr><td>الاسم</td><td>عميل نقدي</td></tr>{% endif %}
+    </table></div>
+  </div>
+
+  <table class="lines">
+    <thead><tr><th>#</th><th>البند</th><th class="num">الكمية</th><th class="num">سعر الوحدة</th><th class="num">الخصم</th>
+      <th class="num">المبلغ الخاضع</th><th class="num">نسبة الضريبة</th><th class="num">الضريبة</th><th class="num">الإجمالي</th></tr></thead>
+    <tbody>
+    {% for l in inv.lines %}
+      <tr><td>{{ loop.index }}</td><td>{{ l.name }}</td><td class="num">{{ qty(l.quantity) }}</td><td class="num">{{ money(l.unit_price) }}</td>
+        <td class="num">{{ money(l.discount) }}</td><td class="num">{{ money(l.net) }}</td><td class="num">{{ l.tax_percent | int }}%</td>
+        <td class="num">{{ money(l.vat) }}</td><td class="num">{{ money(l.net + l.vat) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <table class="totals">
+    <tr><td>الإجمالي غير شامل الضريبة</td><td class="num">{{ money(inv.subtotal) }}</td></tr>
+    <tr><td>مجموع ضريبة القيمة المضافة</td><td class="num">{{ money(inv.vat_total) }}</td></tr>
+    <tr class="grand"><td>الإجمالي شامل الضريبة</td><td class="num">{{ money(inv.total) }} SAR</td></tr>
+  </table>
+
+  {% if inv.note %}<p>{{ inv.note }}</p>{% endif %}
+  <div class="foot">هذه فاتورة إلكترونية صادرة وفق متطلبات هيئة الزكاة والضريبة والجمارك. ملف XML الأصلي مضمّن داخل هذا الملف (PDF/A-3).</div>
+</body>
+</html>

@@ -4,29 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>حساب - المحاسبة والفوترة الإلكترونية</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+  <div id="authScreen" class="auth hidden"></div>
   <aside class="sidebar no-print">
     <div class="brand">
       <div class="logo">ح</div>
       <div><strong>حساب</strong><small>محاسبة وفوترة إلكترونية</small></div>
     </div>
     <nav id="nav">
-      <a href="#/dashboard" data-page="dashboard">لوحة التحكم</a>
-      <a href="#/new-invoice" data-page="new-invoice">فاتورة جديدة</a>
-      <a href="#/invoices" data-page="invoices">الفواتير</a>
-      <a href="#/customers" data-page="customers">العملاء</a>
-      <a href="#/products" data-page="products">المنتجات والخدمات</a>
-      <a href="#/purchases" data-page="purchases">المشتريات والمصروفات</a>
-      <a href="#/journal" data-page="journal">القيود اليومية</a>
-      <a href="#/accounts" data-page="accounts">دليل الحسابات</a>
-      <a href="#/reports" data-page="reports">التقارير</a>
-      <a href="#/zatca" data-page="zatca">الربط مع الهيئة</a>
+      <a href="#/dashboard" data-page="dashboard" data-perm="view">لوحة التحكم</a>
+      <a href="#/pos" data-page="pos" data-perm="pos">نقطة البيع</a>
+      <a href="#/new-invoice" data-page="new-invoice" data-perm="sales">فاتورة جديدة</a>
+      <a href="#/invoices" data-page="invoices" data-perm="view">الفواتير</a>
+      <a href="#/customers" data-page="customers" data-perm="masters">العملاء</a>
+      <a href="#/products" data-page="products" data-perm="masters">المنتجات والخدمات</a>
+      <a href="#/purchases" data-page="purchases" data-perm="purchases">المشتريات والمصروفات</a>
+      <a href="#/journal" data-page="journal" data-perm="journal">القيود اليومية</a>
+      <a href="#/accounts" data-page="accounts" data-perm="journal">دليل الحسابات</a>
+      <a href="#/reports" data-page="reports" data-perm="reports">التقارير</a>
+      <a href="#/zatca" data-page="zatca" data-perm="settings">الربط مع الهيئة والفروع</a>
+      <a href="#/users" data-page="users" data-perm="users">المستخدمون</a>
     </nav>
     <div class="env-badge" id="envBadge"></div>
+    <div class="user-box" id="userBox"></div>
   </aside>
   <main>
     <div id="app"></div>

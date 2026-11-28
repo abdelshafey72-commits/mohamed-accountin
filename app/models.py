@@ -10,7 +10,7 @@ Money = Numeric(18, 2)
 
 
 class Company(Base):
-    """بيانات المنشأة وإعدادات الربط مع الهيئة (سجل واحد)."""
+    """بيانات المنشأة (البائع) - سجل واحد."""
     __tablename__ = "company"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200), default="")
@@ -22,13 +22,23 @@ class Company(Base):
     district: Mapped[str] = mapped_column(String(100), default="")
     city: Mapped[str] = mapped_column(String(100), default="")
     postal_code: Mapped[str] = mapped_column(String(5), default="")
-    branch_name: Mapped[str] = mapped_column(String(100), default="الفرع الرئيسي")
     industry: Mapped[str] = mapped_column(String(100), default="Retail")
-    invoice_prefix: Mapped[str] = mapped_column(String(10), default="INV-")
 
-    # الربط مع الهيئة
+
+class EGSUnit(Base):
+    """وحدة إصدار فواتير (جهاز/فرع). لكل وحدة شهادتها وسلسلة فواتيرها المستقلة."""
+    __tablename__ = "egs_units"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))                    # مثل: كاشير 1 - فرع العليا
+    branch_name: Mapped[str] = mapped_column(String(100), default="الفرع الرئيسي")
+    city: Mapped[str] = mapped_column(String(100), default="")
+    invoice_prefix: Mapped[str] = mapped_column(String(10), default="INV-")
+    next_number: Mapped[int] = mapped_column(Integer, default=1)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
     environment: Mapped[str] = mapped_column(String(20), default="sandbox")
     egs_serial: Mapped[str] = mapped_column(String(200), default="")
+    common_name: Mapped[str] = mapped_column(String(100), default="")
     private_key_enc: Mapped[str | None] = mapped_column(Text)
     csr: Mapped[str | None] = mapped_column(Text)
     compliance_token: Mapped[str | None] = mapped_column(Text)
@@ -38,12 +48,44 @@ class Company(Base):
     production_secret_enc: Mapped[str | None] = mapped_column(Text)
     onboarding_status: Mapped[str] = mapped_column(String(30), default="not_started")
     onboarding_log: Mapped[list | None] = mapped_column(JSON)
-    local_cert: Mapped[str | None] = mapped_column(Text)                # شهادة محلية للعمل دون اتصال
+    onboarded_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    local_cert: Mapped[str | None] = mapped_column(Text)
 
-    # سلسلة الفواتير
+    # سلسلة الفواتير الخاصة بالوحدة
     icv: Mapped[int] = mapped_column(Integer, default=0)
     last_hash: Mapped[str | None] = mapped_column(Text)
-    next_number: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(50), unique=True)
+    full_name: Mapped[str] = mapped_column(String(100), default="")
+    password_hash: Mapped[str] = mapped_column(String(300))
+    role: Mapped[str] = mapped_column(String(20), default="cashier")  # admin | accountant | cashier
+    egs_unit_id: Mapped[int | None] = mapped_column(ForeignKey("egs_units.id"))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
+    egs_unit: Mapped[EGSUnit | None] = relationship()
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime)
+    user: Mapped[User] = relationship()
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    username: Mapped[str] = mapped_column(String(50), default="")
+    action: Mapped[str] = mapped_column(String(50))
+    details: Mapped[str] = mapped_column(String(1000), default="")
 
 
 class Customer(Base):
@@ -70,6 +112,7 @@ class Product(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     sku: Mapped[str] = mapped_column(String(50), default="")
+    barcode: Mapped[str] = mapped_column(String(50), default="")
     unit_price: Mapped[Decimal] = mapped_column(Money, default=0)
     cost: Mapped[Decimal] = mapped_column(Money, default=0)
     tax_category: Mapped[str] = mapped_column(String(1), default="S")
@@ -84,6 +127,8 @@ class Invoice(Base):
     __tablename__ = "invoices"
     id: Mapped[int] = mapped_column(primary_key=True)
     number: Mapped[str] = mapped_column(String(50), unique=True)
+    egs_unit_id: Mapped[int] = mapped_column(ForeignKey("egs_units.id"))
+    created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     uuid: Mapped[str] = mapped_column(String(36), unique=True)
     subtype: Mapped[str] = mapped_column(String(20))         # standard | simplified
     doc_type: Mapped[str] = mapped_column(String(20))        # invoice | credit | debit
@@ -111,9 +156,14 @@ class Invoice(Base):
     status: Mapped[str] = mapped_column(String(20), default="signed")
     zatca_response: Mapped[dict | None] = mapped_column(JSON)
     submitted_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    submit_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_attempt_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    amount_tendered: Mapped[Decimal | None] = mapped_column(Money)    # المبلغ المستلم (نقاط البيع)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.now)
 
     customer: Mapped[Customer | None] = relationship()
+    egs_unit: Mapped[EGSUnit] = relationship()
+    created_by: Mapped[User | None] = relationship()
     lines: Mapped[list["InvoiceLine"]] = relationship(cascade="all, delete-orphan", order_by="InvoiceLine.id")
 
 
