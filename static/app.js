@@ -92,27 +92,44 @@ async function pageDashboard() {
 }
 
 // ------------------------------------------------------------ الفواتير
-let filter = "";
+let INV_FILTERS = {};
 async function pageInvoices() {
-  const list = await api(`/api/invoices${filter ? "?status=" + filter : ""}`);
+  const F = INV_FILTERS;
+  const qs = new URLSearchParams(Object.entries(F).filter(([, v]) => v)).toString();
+  const [list, customers] = await Promise.all([api(`/api/invoices?${qs}`), can("sales") ? api("/api/customers") : []]);
+  const sgn = (i) => i.doc_type === "credit" ? -1 : 1;
+  const tot = list.reduce((t, i) => ({ net: t.net + sgn(i) * i.subtotal, vat: t.vat + sgn(i) * i.vat_total, total: t.total + sgn(i) * i.total,
+    out: t.out + i.outstanding }), { net: 0, vat: 0, total: 0, out: 0 });
+  const sel = (name, label, opts) => `<div><label>${label}</label><select name="${name}"><option value="">الكل</option>${opts.map(([k, v]) => `<option value="${k}" ${String(F[name] || "") === String(k) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div>`;
   app.innerHTML = `
     <div class="toolbar"><h1>الفواتير</h1>
-      <div class="row-actions">
-        <select id="stFilter" style="width:auto"><option value="">كل الحالات</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${filter === k ? "selected" : ""}>${v[0]}</option>`).join("")}</select>
+      <div class="row-actions"><a class="btn" href="/api/invoices/export?${qs}">تصدير Excel</a>
         ${can("sales") ? `<a class="btn primary" href="#/new-invoice">+ فاتورة جديدة</a>` : ""}</div></div>
+    <form id="fForm" class="card grid g4 no-print">
+      ${field("q", "رقم الفاتورة", F.q || "", 'placeholder="بحث…"')}
+      ${field("date_from", "من تاريخ", F.date_from || "", 'type="date"')}${field("date_to", "إلى تاريخ", F.date_to || "", 'type="date"')}
+      ${can("sales") ? sel("customer_id", "العميل", customers.map((c) => [c.id, c.name])) : ""}
+      ${sel("doc_type", "نوع المستند", Object.entries(DOC))}${sel("subtype", "نوع الفاتورة", Object.entries(SUB))}
+      ${sel("payment_state", "حالة السداد", Object.entries(PSTATE).map(([k, [t]]) => [k, t]))}
+      ${sel("status", "حالة الهيئة", Object.entries(STATUS).map(([k, [t]]) => [k, t]))}
+      <div class="row-actions" style="align-self:end"><button class="btn primary">بحث</button><button type="button" class="btn" id="fClear">مسح الفلاتر</button></div>
+    </form>
     <div class="card table-wrap"><table>
       <thead><tr><th>الرقم</th><th>النوع</th><th>العميل</th><th>الوحدة</th><th>التاريخ</th><th class="num">الإجمالي</th><th>الهيئة</th><th>السداد</th><th></th></tr></thead>
       <tbody>${list.map((i) => `<tr>
         <td><a href="#/invoice/${i.id}">${esc(i.number)}</a></td>
         <td>${DOC[i.doc_type]} ${SUB[i.subtype]}</td><td>${esc(i.customer_name)}</td><td>${esc(i.unit_name)}</td><td>${i.issue_date}</td>
-        <td class="num">${money(i.total)}</td><td>${badge(i.status)}</td>
+        <td class="num">${i.doc_type === "credit" ? "-" : ""}${money(i.total)}</td><td>${badge(i.status)}</td>
         <td>${i.doc_type === "credit" ? "—" : pbadge(i.payment_state)}${i.payment_state === "partial" ? `<div class="muted" style="font-size:12px">المتبقي ${money(i.outstanding)}</div>` : ""}</td>
         <td class="row-actions">
           <a class="btn sm" href="#/invoice/${i.id}">عرض</a><a class="btn sm" href="/api/invoices/${i.id}/pdf">PDF</a>
           ${["signed", "error"].includes(i.status) ? `<button class="btn sm" data-submit="${i.id}">إرسال للهيئة</button>` : ""}
-        </td></tr>`).join("") || `<tr><td colspan="9" class="muted">لا توجد فواتير</td></tr>`}</tbody>
+        </td></tr>`).join("") || `<tr><td colspan="9" class="muted">لا توجد فواتير مطابقة</td></tr>`}</tbody>
+      ${list.length ? `<tfoot><tr><td colspan="5">الإجمالي (${list.length} مستند) — قبل الضريبة ${money(tot.net)} — الضريبة ${money(tot.vat)}</td>
+        <td class="num">${money(tot.total)}</td><td></td><td colspan="2">المتبقي: ${money(tot.out)}</td></tr></tfoot>` : ""}
     </table></div>`;
-  $("#stFilter").onchange = (e) => { filter = e.target.value; pageInvoices(); };
+  $("#fForm").onsubmit = (e) => { e.preventDefault(); INV_FILTERS = formData(e.target); pageInvoices(); };
+  $("#fClear").onclick = () => { INV_FILTERS = {}; pageInvoices(); };
   app.querySelectorAll("[data-submit]").forEach((b) => b.onclick = async () => {
     b.disabled = true;
     try { const r = await api(`/api/invoices/${b.dataset.submit}/submit`, { method: "POST" }); toast(STATUS[r.status]?.[0] || r.status); }
@@ -513,8 +530,9 @@ async function pageAccounts() {
     <div class="card"><form id="aForm" class="grid g4">${field("code", "رمز الحساب", "", "required")}${field("name", "اسم الحساب", "", "required")}
       <div><label>النوع</label><select name="type">${Object.entries(ACC_TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div>
       <div style="align-self:end"><button class="btn primary">إضافة حساب</button></div></form><div id="aErr"></div></div>
-    <div class="card table-wrap"><table><thead><tr><th>الرمز</th><th>الحساب</th><th>النوع</th></tr></thead>
-      <tbody>${list.map((a) => `<tr><td>${esc(a.code)}</td><td>${esc(a.name)}</td><td>${ACC_TYPES[a.type]}</td></tr>`).join("")}</tbody></table></div>`;
+    <div class="card table-wrap"><table><thead><tr><th>الرمز</th><th>الحساب</th><th>النوع</th><th></th></tr></thead>
+      <tbody>${list.map((a) => `<tr><td>${esc(a.code)}</td><td>${esc(a.name)}</td><td>${ACC_TYPES[a.type]}</td>
+        <td>${can("reports") ? `<a class="btn sm" href="#/ledger/${a.id}">كشف حساب</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
   $("#aForm").onsubmit = async (e) => {
     e.preventDefault();
     try { await api("/api/accounts", { method: "POST", body: formData(e.target) }); pageAccounts(); }
@@ -523,18 +541,23 @@ async function pageAccounts() {
 }
 
 // ------------------------------------------------------------ التقارير
-async function pageReports(tab = "vat") {
+async function pageReports(tab = "tb", opts = {}) {
   const y = new Date().getFullYear(), m = new Date().getMonth();
   const qStart = new Date(y, Math.floor(m / 3) * 3, 1);
   const defFrom = `${qStart.getFullYear()}-${String(qStart.getMonth() + 1).padStart(2, "0")}-01`;
   app.innerHTML = `
     <h1>التقارير</h1>
-    <div class="tabs no-print">${[["vat", "إقرار ضريبة القيمة المضافة"], ["tb", "ميزان المراجعة"], ["is", "قائمة الدخل"], ["bs", "الميزانية العمومية"], ["ar", "أعمار ديون العملاء"], ["ap", "أعمار مستحقات الموردين"]]
+    <div class="tabs no-print">${[["tb", "ميزان المراجعة"], ["ledger", "كشف حساب (الأستاذ العام)"], ["is", "قائمة الدخل"], ["bs", "الميزانية العمومية"],
+      ["sales", "تقرير المبيعات"], ["vat", "إقرار ضريبة القيمة المضافة"], ["ar", "أعمار ديون العملاء"], ["ap", "أعمار مستحقات الموردين"]]
       .map(([k, v]) => `<button data-tab="${k}" class="${k === tab ? "active" : ""}">${v}</button>`).join("")}</div>
-    <div class="card no-print grid g4">${field("from", "من", defFrom, 'type="date" id="rFrom"')}${field("to", "إلى", today(), 'type="date" id="rTo"')}
+    <div class="card no-print grid g4">
+      ${tab === "ledger" ? `<div><label>الحساب</label><select id="rAcc">${(await api("/api/accounts")).map((a) => `<option value="${a.id}" ${opts.account == a.id ? "selected" : ""}>${a.code} ${esc(a.name)}</option>`).join("")}</select></div>` : ""}
+      ${tab === "sales" ? `<div><label>التجميع حسب</label><select id="rGroup"><option value="customer">العميل</option><option value="product">المنتج/الخدمة</option><option value="month">الشهر</option></select></div>` : ""}
+      ${field("from", "من", opts.from || (tab === "ledger" ? "" : defFrom), 'type="date" id="rFrom"')}${field("to", "إلى", opts.to || today(), 'type="date" id="rTo"')}
       <div style="align-self:end" class="row-actions"><button class="btn primary" id="rRun">عرض</button><button class="btn" onclick="print()">طباعة</button></div></div>
     <div id="report"></div>`;
   app.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => pageReports(b.dataset.tab));
+  const SRC_LINK = { invoice: "invoice", voucher: "voucher" };
   const run = async () => {
     const f = $("#rFrom").value, t = $("#rTo").value, out = $("#report");
     if (tab === "vat") {
@@ -559,9 +582,40 @@ async function pageReports(tab = "vat") {
         <p class="muted">الأعمار محسوبة من تاريخ الاستحقاق (أو تاريخ الفاتورة إن لم يُحدد).</p></div>`;
     } else if (tab === "tb") {
       const r = await api(`/api/reports/trial-balance?date_from=${f}&date_to=${t}`);
-      out.innerHTML = `<div class="card table-wrap"><h2>ميزان المراجعة</h2><table><thead><tr><th>الرمز</th><th>الحساب</th><th class="num">مدين</th><th class="num">دائن</th><th class="num">رصيد مدين</th><th class="num">رصيد دائن</th></tr></thead>
-        <tbody>${r.rows.map((x) => `<tr><td>${x.code}</td><td>${esc(x.name)}</td><td class="num">${money(x.debit)}</td><td class="num">${money(x.credit)}</td><td class="num">${money(x.balance_debit)}</td><td class="num">${money(x.balance_credit)}</td></tr>`).join("")}</tbody>
-        <tfoot><tr><td></td><td>الإجمالي</td><td class="num">${money(r.total_debit)}</td><td class="num">${money(r.total_credit)}</td><td></td><td></td></tr></tfoot></table></div>`;
+      const z = (v) => v ? money(v) : "—";
+      const ok = Math.abs(r.total_balance_debit - r.total_balance_credit) < 0.005;
+      out.innerHTML = `<div class="card table-wrap"><h2>ميزان المراجعة بالأرصدة والمجاميع ${f || "من البداية"} — ${t}</h2><table class="tb">
+        <thead><tr><th rowspan="2">الرمز</th><th rowspan="2">الحساب</th><th colspan="2" class="c">رصيد أول المدة</th><th colspan="2" class="c">حركة الفترة</th><th colspan="2" class="c">رصيد آخر المدة</th></tr>
+          <tr><th class="num">مدين</th><th class="num">دائن</th><th class="num">مدين</th><th class="num">دائن</th><th class="num">مدين</th><th class="num">دائن</th></tr></thead>
+        <tbody>${r.rows.map((x) => `<tr><td>${x.code}</td><td><a href="#/ledger/${x.id}?from=${f}&to=${t}">${esc(x.name)}</a></td>
+          <td class="num">${z(x.opening_debit)}</td><td class="num">${z(x.opening_credit)}</td><td class="num">${z(x.debit)}</td><td class="num">${z(x.credit)}</td>
+          <td class="num"><strong>${z(x.balance_debit)}</strong></td><td class="num"><strong>${z(x.balance_credit)}</strong></td></tr>`).join("")
+          || `<tr><td colspan="8" class="muted">لا توجد حركات</td></tr>`}</tbody>
+        <tfoot><tr><td></td><td>الإجمالي</td><td class="num">${money(r.total_opening_debit)}</td><td class="num">${money(r.total_opening_credit)}</td>
+          <td class="num">${money(r.total_debit)}</td><td class="num">${money(r.total_credit)}</td><td class="num">${money(r.total_balance_debit)}</td><td class="num">${money(r.total_balance_credit)}</td></tr></tfoot></table>
+        <p class="${ok ? "alert ok" : "alert bad"}">${ok ? "الميزان متوازن ✓" : "الميزان غير متوازن"}</p>
+        <p class="muted no-print">اضغط على اسم أي حساب لعرض كشف حسابه.</p></div>`;
+    } else if (tab === "ledger") {
+      const r = await api(`/api/reports/ledger?account_id=${$("#rAcc").value}&date_from=${f}&date_to=${t}`);
+      const bal = (v) => v >= 0 ? `${money(v)} <small class="muted">مدين</small>` : `${money(-v)} <small class="muted">دائن</small>`;
+      out.innerHTML = `<div class="card table-wrap"><h2>كشف حساب: ${esc(r.account.code)} ${esc(r.account.name)}</h2>
+        <p class="muted">الفترة: ${f || "من البداية"} — ${t || "حتى اليوم"}</p><table>
+        <thead><tr><th>التاريخ</th><th>رقم القيد</th><th>البيان</th><th class="num">مدين</th><th class="num">دائن</th><th class="num">الرصيد</th></tr></thead>
+        <tbody><tr><td></td><td></td><td><strong>الرصيد الافتتاحي</strong></td><td></td><td></td><td class="num"><strong>${bal(r.opening_balance)}</strong></td></tr>
+          ${r.rows.map((x) => `<tr><td>${x.date}</td><td>${x.entry_id}</td><td>${SRC_LINK[x.source] && x.source_id ? `<a href="#/${SRC_LINK[x.source]}/${x.source_id}">${esc(x.description)}</a>` : esc(x.description)}</td>
+            <td class="num">${x.debit ? money(x.debit) : ""}</td><td class="num">${x.credit ? money(x.credit) : ""}</td><td class="num">${bal(x.balance)}</td></tr>`).join("")}</tbody>
+        <tfoot><tr><td></td><td></td><td>الإجمالي / الرصيد الختامي</td><td class="num">${money(r.total_debit)}</td><td class="num">${money(r.total_credit)}</td><td class="num">${bal(r.closing_balance)}</td></tr></tfoot></table></div>`;
+    } else if (tab === "sales") {
+      const g = $("#rGroup").value;
+      const r = await api(`/api/reports/sales?group=${g}&date_from=${f}&date_to=${t}`);
+      const head = { customer: "العميل", product: "المنتج/الخدمة", month: "الشهر" }[g];
+      out.innerHTML = `<div class="card table-wrap"><h2>تقرير المبيعات حسب ${head} ${f} — ${t}</h2><table>
+        <thead><tr><th>${head}</th><th class="num">عدد الفواتير</th>${g === "product" ? `<th class="num">الكمية</th>` : ""}<th class="num">قبل الضريبة</th><th class="num">الضريبة</th><th class="num">الإجمالي</th></tr></thead>
+        <tbody>${r.rows.map((x) => `<tr><td>${esc(x.label)}</td><td class="num">${x.count}</td>${g === "product" ? `<td class="num">${x.quantity}</td>` : ""}
+          <td class="num">${money(x.net)}</td><td class="num">${money(x.vat)}</td><td class="num"><strong>${money(x.total)}</strong></td></tr>`).join("") || `<tr><td colspan="6" class="muted">لا توجد مبيعات</td></tr>`}</tbody>
+        <tfoot><tr><td>الإجمالي</td><td></td>${g === "product" ? "<td></td>" : ""}<td class="num">${money(r.totals.net)}</td><td class="num">${money(r.totals.vat)}</td><td class="num">${money(r.totals.total)}</td></tr></tfoot></table>
+        <p class="muted">صافي بعد خصم الإشعارات الدائنة، ويستثني الفواتير المرفوضة من الهيئة.</p></div>`;
+      $("#rGroup").onchange = run;
     } else if (tab === "is") {
       const r = await api(`/api/reports/income-statement?date_from=${f}&date_to=${t}`);
       const sec = (title, rows, total) => `<tr><th colspan="2">${title}</th></tr>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td class="num">${money(x.amount)}</td></tr>`).join("")}<tr><td><strong>إجمالي ${title}</strong></td><td class="num"><strong>${money(total)}</strong></td></tr>`;
@@ -1110,6 +1164,8 @@ async function loadUser() {
 const routes = { dashboard: pageDashboard, pos: pagePos, invoices: pageInvoices, "new-invoice": pageNewInvoice, invoice: pageInvoice,
   quotations: pageQuotations, "quotation-form": pageQuotationForm, quotation: pageQuotation, vouchers: () => pageVouchers(), voucher: pageVoucher,
   statement: pageStatement, suppliers: pageSuppliers,
+  ledger: () => { const [path, qs] = location.hash.split("?"); const p = new URLSearchParams(qs || "");
+    return pageReports("ledger", { account: path.split("/")[2], from: p.get("from") || "", to: p.get("to") || "" }); },
   receipt: pageReceipt, customers: pageCustomers, products: pageProducts, purchases: pagePurchases, journal: pageJournal,
   accounts: pageAccounts, reports: () => pageReports(), zatca: pageZatca, users: () => pageUsers() };
 async function router() {

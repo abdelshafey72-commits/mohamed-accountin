@@ -106,17 +106,101 @@ def _balances(db: Session, date_from=None, date_to=None):
     return [(a, Decimal(str(d)), Decimal(str(c))) for a, d, c in db.execute(q).all()]
 
 
+def _sums(db: Session, *, start=None, end=None, before=None) -> dict[int, tuple[Decimal, Decimal]]:
+    """مجاميع المدين والدائن لكل حساب ضمن فترة (أو قبل تاريخ)."""
+    q = (select(JournalLine.account_id, func.coalesce(func.sum(JournalLine.debit), 0),
+                func.coalesce(func.sum(JournalLine.credit), 0))
+         .join(JournalEntry, JournalEntry.id == JournalLine.entry_id))
+    if before:
+        q = q.where(JournalEntry.date < before)
+    if start:
+        q = q.where(JournalEntry.date >= start)
+    if end:
+        q = q.where(JournalEntry.date <= end)
+    return {aid: (Decimal(str(d)), Decimal(str(c))) for aid, d, c in db.execute(q.group_by(JournalLine.account_id))}
+
+
+def _split(v: Decimal) -> tuple[Decimal, Decimal]:
+    return (v, D0) if v > 0 else (D0, -v)
+
+
 def trial_balance(db: Session, date_from=None, date_to=None):
-    rows, td, tc = [], D0, D0
-    for a, d, c in _balances(db, date_from, date_to):
-        if d == 0 and c == 0:
+    """ميزان المراجعة بالأرصدة والمجاميع: أول المدة، حركة الفترة، آخر المدة."""
+    opening = _sums(db, before=date_from) if date_from else {}
+    period = _sums(db, start=date_from, end=date_to)
+    rows = []
+    keys = ("opening_debit", "opening_credit", "debit", "credit", "balance_debit", "balance_credit")
+    totals = {k: D0 for k in keys}
+    for a in db.scalars(select(Account).order_by(Account.code)):
+        od, oc = opening.get(a.id, (D0, D0))
+        pd, pc = period.get(a.id, (D0, D0))
+        if not any((od, oc, pd, pc)):
             continue
-        bal = d - c
-        rows.append({"code": a.code, "name": a.name, "type": a.type, "debit": d, "credit": c,
-                     "balance_debit": bal if bal > 0 else D0, "balance_credit": -bal if bal < 0 else D0})
+        o_dr, o_cr = _split(od - oc)
+        c_dr, c_cr = _split(od - oc + pd - pc)
+        row = {"id": a.id, "code": a.code, "name": a.name, "type": a.type, "opening_debit": o_dr, "opening_credit": o_cr,
+               "debit": pd, "credit": pc, "balance_debit": c_dr, "balance_credit": c_cr}
+        rows.append(row)
+        for k in keys:
+            totals[k] += row[k]
+    return {"rows": rows, **{f"total_{k}": v for k, v in totals.items()},
+            "total_debit": totals["debit"], "total_credit": totals["credit"]}
+
+
+def ledger(db: Session, account_id: int, date_from=None, date_to=None):
+    """كشف حساب لأي حساب في الدليل (دفتر الأستاذ العام)."""
+    a = db.get(Account, account_id)
+    od, oc = _sums(db, before=date_from).get(account_id, (D0, D0)) if date_from else (D0, D0)
+    balance = od - oc
+    q = (select(JournalEntry, JournalLine).join(JournalLine, JournalLine.entry_id == JournalEntry.id)
+         .where(JournalLine.account_id == account_id))
+    if date_from:
+        q = q.where(JournalEntry.date >= date_from)
+    if date_to:
+        q = q.where(JournalEntry.date <= date_to)
+    rows, td, tc = [], D0, D0
+    for e, l in db.execute(q.order_by(JournalEntry.date, JournalEntry.id, JournalLine.id)):
+        d, c = Decimal(str(l.debit)), Decimal(str(l.credit))
+        balance += d - c
         td += d
         tc += c
-    return {"rows": rows, "total_debit": td, "total_credit": tc}
+        rows.append({"date": e.date, "entry_id": e.id, "description": e.description, "source": e.source,
+                     "source_id": e.source_id, "debit": d, "credit": c, "balance": balance})
+    return {"account": {"id": a.id, "code": a.code, "name": a.name, "type": a.type},
+            "opening_balance": od - oc, "rows": rows, "total_debit": td, "total_credit": tc, "closing_balance": balance}
+
+
+def sales_report(db: Session, group: str, date_from=None, date_to=None):
+    """تقرير المبيعات حسب العميل أو المنتج أو الشهر (الإشعارات الدائنة تُخصم)."""
+    q = select(Invoice, InvoiceLine).join(InvoiceLine, InvoiceLine.invoice_id == Invoice.id).where(
+        Invoice.status != "rejected")
+    if date_from:
+        q = q.where(Invoice.issue_date >= date_from)
+    if date_to:
+        q = q.where(Invoice.issue_date <= date_to)
+    groups: dict = {}
+    for inv, ln in db.execute(q):
+        k = -1 if inv.doc_type == "credit" else 1
+        if group == "customer":
+            key, label = inv.customer_id or 0, (inv.customer.name if inv.customer else "عملاء نقديون")
+        elif group == "product":
+            key, label = ln.product_id or f"n:{ln.name}", ln.name
+        else:
+            key = label = inv.issue_date.strftime("%Y-%m")
+        g = groups.setdefault(key, {"key": str(key), "label": label, "invoices": set(), "quantity": D0,
+                                    "net": D0, "vat": D0, "total": D0})
+        g["invoices"].add(inv.id)
+        g["quantity"] += k * Decimal(str(ln.quantity))
+        g["net"] += k * Decimal(str(ln.net))
+        g["vat"] += k * Decimal(str(ln.vat))
+        g["total"] += k * (Decimal(str(ln.net)) + Decimal(str(ln.vat)))
+    rows = []
+    for g in groups.values():
+        g["count"] = len(g.pop("invoices"))
+        rows.append(g)
+    rows.sort(key=(lambda r: r["label"]) if group == "month" else (lambda r: -r["total"]))
+    totals = {k: sum((r[k] for r in rows), D0) for k in ("net", "vat", "total")}
+    return {"group": group, "rows": rows, "totals": totals}
 
 
 def income_statement(db: Session, date_from=None, date_to=None):

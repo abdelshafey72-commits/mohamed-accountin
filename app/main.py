@@ -510,17 +510,67 @@ def _resolve_unit(db, user: models.User, requested: Optional[int]) -> models.EGS
     return db.scalar(select(models.EGSUnit).where(models.EGSUnit.active.is_(True)).order_by(models.EGSUnit.id)) or _404()
 
 
-@app.get("/api/invoices")
-def list_invoices(status: Optional[str] = None, q: Optional[str] = None, user=Depends(require("view")),
-                  db: Session = Depends(get_db)):
-    query = select(models.Invoice).order_by(models.Invoice.id.desc()).limit(500)
+def _filtered_invoices(db, user, status=None, q=None, date_from=None, date_to=None, customer_id=None,
+                       doc_type=None, subtype=None, payment_state=None, limit=2000):
+    query = select(models.Invoice).order_by(models.Invoice.id.desc()).limit(limit)
     if status:
         query = query.where(models.Invoice.status == status)
     if q:
-        query = query.where(models.Invoice.number.contains(q))
+        query = query.where(models.Invoice.number.contains(q.strip()))
+    f, t = _dates(date_from, date_to)
+    if f:
+        query = query.where(models.Invoice.issue_date >= f)
+    if t:
+        query = query.where(models.Invoice.issue_date <= t)
+    if customer_id:
+        query = query.where(models.Invoice.customer_id == customer_id)
+    if doc_type:
+        query = query.where(models.Invoice.doc_type == doc_type)
+    if subtype:
+        query = query.where(models.Invoice.subtype == subtype)
     if not has_perm(user, "sales"):   # الكاشير يرى فواتيره فقط
         query = query.where(models.Invoice.created_by_id == user.id)
-    return [_invoice_out(i) for i in db.scalars(query)]
+    out = [_invoice_out(i) for i in db.scalars(query)]
+    if payment_state:
+        out = [i for i in out if i["doc_type"] != "credit" and i["payment_state"] == payment_state]
+    return out
+
+
+@app.get("/api/invoices")
+def list_invoices(status: Optional[str] = None, q: Optional[str] = None, date_from: Optional[str] = None,
+                  date_to: Optional[str] = None, customer_id: Optional[int] = None, doc_type: Optional[str] = None,
+                  subtype: Optional[str] = None, payment_state: Optional[str] = None,
+                  user=Depends(require("view")), db: Session = Depends(get_db)):
+    return _filtered_invoices(db, user, status, q, date_from, date_to, customer_id, doc_type, subtype, payment_state)
+
+
+@app.get("/api/invoices/export")
+def export_invoices(status: Optional[str] = None, q: Optional[str] = None, date_from: Optional[str] = None,
+                    date_to: Optional[str] = None, customer_id: Optional[int] = None, doc_type: Optional[str] = None,
+                    subtype: Optional[str] = None, payment_state: Optional[str] = None,
+                    user=Depends(require("view")), db: Session = Depends(get_db)):
+    rows = _filtered_invoices(db, user, status, q, date_from, date_to, customer_id, doc_type, subtype, payment_state,
+                              limit=100000)
+    from openpyxl import Workbook
+    import io as _io
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "الفواتير"
+    ws.sheet_view.rightToLeft = True
+    doc = {"invoice": "فاتورة", "credit": "إشعار دائن", "debit": "إشعار مدين"}
+    sub = {"standard": "ضريبية", "simplified": "مبسطة"}
+    pst = {"paid": "مدفوعة", "partial": "مدفوعة جزئيًا", "unpaid": "غير مدفوعة"}
+    ws.append(["الرقم", "التاريخ", "النوع", "العميل", "قبل الضريبة", "الضريبة", "الإجمالي", "المتبقي", "السداد",
+               "الاستحقاق", "حالة الهيئة"])
+    for i in rows:
+        k = -1 if i["doc_type"] == "credit" else 1
+        ws.append([i["number"], i["issue_date"], f'{doc[i["doc_type"]]} {sub[i["subtype"]]}', i["customer_name"],
+                   k * i["subtotal"], k * i["vat_total"], k * i["total"], i["outstanding"],
+                   "" if i["doc_type"] == "credit" else pst.get(i["payment_state"], ""), i["due_date"] or "", i["status"]])
+    buf = _io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="invoices-{dt.date.today()}.xlsx"'})
 
 
 @app.post("/api/invoices")
@@ -734,6 +784,21 @@ def r_tb(date_from: Optional[str] = None, date_to: Optional[str] = None, _=Depen
 def r_is(date_from: Optional[str] = None, date_to: Optional[str] = None, _=Depends(require("reports")),
          db: Session = Depends(get_db)):
     return _jsonable(accounting.income_statement(db, *_dates(date_from, date_to)))
+
+
+@app.get("/api/reports/ledger")
+def r_ledger(account_id: int, date_from: Optional[str] = None, date_to: Optional[str] = None,
+             _=Depends(require("reports")), db: Session = Depends(get_db)):
+    db.get(models.Account, account_id) or _404()
+    return _jsonable(accounting.ledger(db, account_id, *_dates(date_from, date_to)))
+
+
+@app.get("/api/reports/sales")
+def r_sales(group: str = "customer", date_from: Optional[str] = None, date_to: Optional[str] = None,
+            _=Depends(require("reports")), db: Session = Depends(get_db)):
+    if group not in ("customer", "product", "month"):
+        raise HTTPException(400, "تجميع غير صحيح")
+    return _jsonable(accounting.sales_report(db, group, *_dates(date_from, date_to)))
 
 
 @app.get("/api/reports/balance-sheet")

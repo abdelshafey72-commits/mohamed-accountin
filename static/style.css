@@ -137,3 +137,5 @@ body.receipt-mode main { padding: 0; max-width: none; }
 a { color: var(--brand); }
 .sidebar a, .btn { color: inherit; }
 .btn.primary { color: #fff; }
+th.c { text-align: center; }
+table.tb th, table.tb td { padding: 8px 6px; font-size: 14px; }
