@@ -133,3 +133,7 @@ body.receipt-mode main { padding: 0; max-width: none; }
 .receipt .qr { display: block; width: 40mm; height: 40mm; margin: 6px auto; }
 @media print { body.receipt-mode .no-print { display: none !important; } @page { margin: 0; } }
 @media (max-width: 900px) { .pos { grid-template-columns: 1fr; } .user-box { border: 0; } }
+
+a { color: var(--brand); }
+.sidebar a, .btn { color: inherit; }
+.btn.primary { color: #fff; }

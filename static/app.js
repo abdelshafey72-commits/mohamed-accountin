@@ -39,6 +39,8 @@ const STATUS = {
 };
 const badge = (s) => { const [t, c] = STATUS[s] || [s, "b-muted"]; return `<span class="badge ${c}">${t}</span>`; };
 const DOC = { invoice: "فاتورة", credit: "إشعار دائن", debit: "إشعار مدين" };
+const PSTATE = { paid: ["مدفوعة", "b-ok"], partial: ["مدفوعة جزئيًا", "b-warn"], unpaid: ["غير مدفوعة", "b-bad"] };
+const pbadge = (s) => { const [t, c] = PSTATE[s] || [s, "b-muted"]; return `<span class="badge ${c}">${t}</span>`; };
 const SUB = { standard: "ضريبية", simplified: "مبسطة" };
 const ACC_TYPES = { asset: "أصول", liability: "خصوم", equity: "حقوق ملكية", revenue: "إيرادات", expense: "مصروفات" };
 
@@ -99,15 +101,16 @@ async function pageInvoices() {
         <select id="stFilter" style="width:auto"><option value="">كل الحالات</option>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${filter === k ? "selected" : ""}>${v[0]}</option>`).join("")}</select>
         ${can("sales") ? `<a class="btn primary" href="#/new-invoice">+ فاتورة جديدة</a>` : ""}</div></div>
     <div class="card table-wrap"><table>
-      <thead><tr><th>الرقم</th><th>النوع</th><th>العميل</th><th>الوحدة</th><th>التاريخ</th><th class="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead>
+      <thead><tr><th>الرقم</th><th>النوع</th><th>العميل</th><th>الوحدة</th><th>التاريخ</th><th class="num">الإجمالي</th><th>الهيئة</th><th>السداد</th><th></th></tr></thead>
       <tbody>${list.map((i) => `<tr>
         <td><a href="#/invoice/${i.id}">${esc(i.number)}</a></td>
         <td>${DOC[i.doc_type]} ${SUB[i.subtype]}</td><td>${esc(i.customer_name)}</td><td>${esc(i.unit_name)}</td><td>${i.issue_date}</td>
         <td class="num">${money(i.total)}</td><td>${badge(i.status)}</td>
+        <td>${i.doc_type === "credit" ? "—" : pbadge(i.payment_state)}${i.payment_state === "partial" ? `<div class="muted" style="font-size:12px">المتبقي ${money(i.outstanding)}</div>` : ""}</td>
         <td class="row-actions">
           <a class="btn sm" href="#/invoice/${i.id}">عرض</a><a class="btn sm" href="/api/invoices/${i.id}/pdf">PDF</a>
           ${["signed", "error"].includes(i.status) ? `<button class="btn sm" data-submit="${i.id}">إرسال للهيئة</button>` : ""}
-        </td></tr>`).join("") || `<tr><td colspan="8" class="muted">لا توجد فواتير</td></tr>`}</tbody>
+        </td></tr>`).join("") || `<tr><td colspan="9" class="muted">لا توجد فواتير</td></tr>`}</tbody>
     </table></div>`;
   $("#stFilter").onchange = (e) => { filter = e.target.value; pageInvoices(); };
   app.querySelectorAll("[data-submit]").forEach((b) => b.onclick = async () => {
@@ -137,6 +140,7 @@ async function pageNewInvoice() {
         <div><label>وحدة الفوترة (الفرع/الجهاز)</label><select name="egs_unit_id">
           ${units.filter((u) => u.active).map((u) => `<option value="${u.id}" ${ME.egs_unit_id === u.id ? "selected" : ""}>${esc(u.name)} — ${esc(u.branch_name)}</option>`).join("")}</select></div>
         <div><label><input type="checkbox" name="paid" checked style="width:auto"> مدفوعة (غير آجلة)</label></div>
+        <div class="credit-only hidden">${field("due_date", "تاريخ الاستحقاق", "", 'type="date"')}</div>
         <div class="note-only hidden">${field("billing_reference", "رقم الفاتورة الأصلية")}</div>
         <div class="note-only hidden" style="grid-column: span 2">${field("reason", "سبب الإشعار")}</div>
         <div style="grid-column: 1 / -1">${field("note", "ملاحظات (اختياري)")}</div>
@@ -155,8 +159,48 @@ async function pageNewInvoice() {
       </div>
     </form>`;
   const form = $("#invForm");
+  const readLines = mountLines("#lines", "#totals", products);
+  $("#addLine").onclick = () => readLines.add();
+  form.paid.onchange = () => $(".credit-only").classList.toggle("hidden", form.paid.checked);
+  form.doc_type.onchange = () => document.querySelectorAll(".note-only").forEach((e) => e.classList.toggle("hidden", form.doc_type.value === "invoice"));
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(form);
+    const body = { ...d, customer_id: d.customer_id ? Number(d.customer_id) : null, egs_unit_id: Number(d.egs_unit_id),
+      due_date: d.paid ? null : (d.due_date || null), lines: readLines() };
+    $("#saveBtn").disabled = true;
+    try {
+      const inv = await api("/api/invoices", { method: "POST", body });
+      toast(`تم إصدار ${inv.number}: ${STATUS[inv.status]?.[0]}`);
+      location.hash = `#/invoice/${inv.id}`;
+    } catch (err) { $("#errs").innerHTML = errBox(err.errors); window.scrollTo(0, 0); $("#saveBtn").disabled = false; }
+  };
+}
+
+// محرر بنود مشترك (الفواتير وعروض الأسعار)
+function mountLines(tbodySel, totalsSel, products, initial = []) {
+  const reasons = Object.entries(META.exemption_reasons).map(([k, v]) => `<option value="${k}">${k} - ${esc(v)}</option>`).join("");
   const prodOpts = `<option value="">— بند يدوي —</option>` + products.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
-  const addLine = () => {
+  const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const rows = () => [...$(tbodySel).children].map((tr) => ({
+    product_id: $(".l-prod", tr).value ? Number($(".l-prod", tr).value) : null,
+    name: $(".l-name", tr).value, quantity: Number($(".l-qty", tr).value), unit_price: Number($(".l-price", tr).value),
+    discount: Number($(".l-disc", tr).value || 0), tax_category: $(".l-cat", tr).value,
+    tax_percent: $(".l-cat", tr).value === "S" ? 15 : 0, exemption_code: $(".l-ex", tr).value, _tr: tr,
+  }));
+  function recalc() {
+    let sub = 0, vat = 0;
+    for (const l of rows()) {
+      $(".l-ex", l._tr).classList.toggle("hidden", l.tax_category === "S");
+      const net = r2(l.quantity * l.unit_price - l.discount), v = r2(net * l.tax_percent / 100);
+      $(".l-total", l._tr).textContent = money(net + v);
+      sub += net; vat += v;
+    }
+    $(totalsSel).innerHTML = `<div><span>الإجمالي قبل الضريبة</span><span>${money(sub)}</span></div>
+      <div><span>ضريبة القيمة المضافة</span><span>${money(vat)}</span></div>
+      <div class="grand"><span>الإجمالي</span><span>${money(sub + vat)} ر.س</span></div>`;
+  }
+  function add(l = {}) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td><select class="l-prod">${prodOpts}</select></td>
@@ -168,7 +212,12 @@ async function pageNewInvoice() {
           <select class="l-ex hidden" style="margin-top:4px"><option value="">سبب الإعفاء…</option>${reasons}</select></td>
       <td class="num l-total">0.00</td>
       <td><button type="button" class="btn sm danger l-del">×</button></td>`;
-    $("#lines").appendChild(tr);
+    $(tbodySel).appendChild(tr);
+    if (l.name !== undefined) {
+      $(".l-prod", tr).value = l.product_id || ""; $(".l-name", tr).value = l.name; $(".l-qty", tr).value = l.quantity;
+      $(".l-price", tr).value = l.unit_price; $(".l-disc", tr).value = l.discount || 0; $(".l-cat", tr).value = l.tax_category || "S";
+      $(".l-ex", tr).value = l.exemption_code || "";
+    }
     $(".l-prod", tr).onchange = (e) => {
       const p = products.find((x) => x.id == e.target.value);
       if (p) { $(".l-name", tr).value = p.name; $(".l-price", tr).value = p.unit_price; $(".l-cat", tr).value = p.tax_category; $(".l-ex", tr).value = p.exemption_code || ""; }
@@ -177,41 +226,11 @@ async function pageNewInvoice() {
     $(".l-del", tr).onclick = () => { tr.remove(); recalc(); };
     tr.querySelectorAll("input,select").forEach((el) => el.addEventListener("input", recalc));
     recalc();
-  };
-  const readLines = () => [...$("#lines").children].map((tr) => ({
-    product_id: $(".l-prod", tr).value ? Number($(".l-prod", tr).value) : null,
-    name: $(".l-name", tr).value, quantity: Number($(".l-qty", tr).value), unit_price: Number($(".l-price", tr).value),
-    discount: Number($(".l-disc", tr).value || 0), tax_category: $(".l-cat", tr).value,
-    tax_percent: $(".l-cat", tr).value === "S" ? 15 : 0, exemption_code: $(".l-ex", tr).value, _tr: tr,
-  }));
-  const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
-  function recalc() {
-    let sub = 0, vat = 0;
-    for (const l of readLines()) {
-      $(".l-ex", l._tr).classList.toggle("hidden", l.tax_category === "S");
-      const net = r2(l.quantity * l.unit_price - l.discount), v = r2(net * l.tax_percent / 100);
-      $(".l-total", l._tr).textContent = money(net + v);
-      sub += net; vat += v;
-    }
-    $("#totals").innerHTML = `<div><span>الإجمالي قبل الضريبة</span><span>${money(sub)}</span></div>
-      <div><span>ضريبة القيمة المضافة</span><span>${money(vat)}</span></div>
-      <div class="grand"><span>الإجمالي</span><span>${money(sub + vat)} ر.س</span></div>`;
   }
-  form.doc_type.onchange = () => document.querySelectorAll(".note-only").forEach((e) => e.classList.toggle("hidden", form.doc_type.value === "invoice"));
-  $("#addLine").onclick = addLine;
-  addLine();
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    const d = formData(form);
-    const body = { ...d, customer_id: d.customer_id ? Number(d.customer_id) : null, egs_unit_id: Number(d.egs_unit_id),
-      lines: readLines().map(({ _tr, ...l }) => l) };
-    $("#saveBtn").disabled = true;
-    try {
-      const inv = await api("/api/invoices", { method: "POST", body });
-      toast(`تم إصدار ${inv.number}: ${STATUS[inv.status]?.[0]}`);
-      location.hash = `#/invoice/${inv.id}`;
-    } catch (err) { $("#errs").innerHTML = errBox(err.errors); window.scrollTo(0, 0); $("#saveBtn").disabled = false; }
-  };
+  (initial.length ? initial : [{}]).forEach(add);
+  const read = () => rows().map(({ _tr, ...l }) => l);
+  read.add = () => add();
+  return read;
 }
 
 async function pageInvoice(id) {
@@ -226,6 +245,7 @@ async function pageInvoice(id) {
       <h1>${esc(inv.number)} ${badge(inv.status)}</h1>
       <div class="row-actions">
         ${["signed", "error"].includes(inv.status) ? `<button class="btn primary" id="sendBtn">إرسال للهيئة</button>` : ""}
+        ${can("sales") && inv.outstanding > 0 && inv.customer_id ? `<button class="btn primary" id="payBtn">تسجيل تحصيل</button>` : ""}
         <button class="btn" onclick="print()">طباعة A4</button>
         ${inv.subtype === "simplified" ? `<a class="btn" href="#/receipt/${inv.id}">إيصال حراري</a>` : ""}
         <a class="btn" href="/api/invoices/${inv.id}/pdf">PDF/A-3</a>
@@ -233,6 +253,8 @@ async function pageInvoice(id) {
         <a class="btn" href="#/invoices">رجوع</a>
       </div>
     </div>
+    ${!inv.paid && inv.doc_type !== "credit" ? `<div class="alert ${inv.outstanding > 0 ? "warn" : "ok"} no-print">فاتورة آجلة ${pbadge(inv.payment_state)} —
+      المتبقي: <strong>${money(inv.outstanding)} ر.س</strong>${inv.due_date ? ` — تاريخ الاستحقاق: ${inv.due_date}` : ""}</div>` : ""}
     ${msgs.length ? `<div class="alert ${inv.status === "rejected" ? "bad" : "warn"} no-print"><strong>رسائل الهيئة:</strong><ul>${msgs.map((m) => `<li>${esc(m.code)}: ${esc(m.message)}</li>`).join("")}</ul></div>` : ""}
     ${inv.status === "error" ? `<div class="alert bad no-print">فشل الاتصال بالهيئة: <pre class="json">${esc(JSON.stringify(resp, null, 2))}</pre></div>` : ""}
     <div class="inv-paper">
@@ -277,6 +299,8 @@ async function pageInvoice(id) {
       </div>
       ${resp ? `<pre class="json">${esc(JSON.stringify({ ...resp, clearedInvoice: resp.clearedInvoice ? "(…)" : undefined }, null, 2))}</pre>` : ""}
     </details>`;
+  const pb = $("#payBtn");
+  if (pb) pb.onclick = () => voucherModal("receipt", { partyId: inv.customer_id, onDone: () => pageInvoice(id) });
   const sb = $("#sendBtn");
   if (sb) sb.onclick = async () => {
     sb.disabled = true;
@@ -286,15 +310,17 @@ async function pageInvoice(id) {
 }
 
 // ------------------------------------------------------------ العملاء والمنتجات
-function crudPage({ title, path, columns, formHtml, toBody }) {
+function crudPage({ title, path, columns, formHtml, toBody, rowActions, excel }) {
   return async function render() {
     const list = await api(`/api/${path}`);
     app.innerHTML = `
-      <div class="toolbar"><h1>${title}</h1><button class="btn primary" id="addBtn">+ إضافة</button></div>
+      <div class="toolbar"><h1>${title}</h1><div class="row-actions">
+        ${excel && can("masters") ? `<button class="btn" id="impBtn">استيراد من Excel</button><a class="btn" href="/api/excel/${excel}/export">تصدير Excel</a>` : ""}
+        ${can("masters") ? `<button class="btn primary" id="addBtn">+ إضافة</button>` : ""}</div></div>
       <div class="card table-wrap"><table>
         <thead><tr>${columns.map((c) => `<th class="${c.num ? "num" : ""}">${c.label}</th>`).join("")}<th></th></tr></thead>
         <tbody>${list.map((o) => `<tr>${columns.map((c) => `<td class="${c.num ? "num" : ""}">${c.render ? c.render(o) : esc(o[c.key])}</td>`).join("")}
-          <td class="row-actions"><button class="btn sm" data-edit="${o.id}">تعديل</button><button class="btn sm danger" data-del="${o.id}">حذف</button></td></tr>`).join("")
+          <td class="row-actions">${rowActions ? rowActions(o) : ""}${can("masters") ? `<button class="btn sm" data-edit="${o.id}">تعديل</button><button class="btn sm danger" data-del="${o.id}">حذف</button>` : ""}</td></tr>`).join("")
           || `<tr><td colspan="${columns.length + 1}" class="muted">لا توجد بيانات</td></tr>`}</tbody>
       </table></div>`;
     const open = (o = {}) => {
@@ -308,7 +334,8 @@ function crudPage({ title, path, columns, formHtml, toBody }) {
         } catch (err) { $("#mErr").innerHTML = errBox(err.errors); }
       };
     };
-    $("#addBtn").onclick = () => open();
+    if ($("#addBtn")) $("#addBtn").onclick = () => open();
+    if ($("#impBtn")) $("#impBtn").onclick = () => importModal(excel, title, render);
     app.querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => open(list.find((o) => o.id == b.dataset.edit)));
     app.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
       if (!confirm("تأكيد الحذف؟")) return;
@@ -319,7 +346,10 @@ function crudPage({ title, path, columns, formHtml, toBody }) {
 
 const pageCustomers = crudPage({
   title: "العملاء", path: "customers",
-  columns: [{ key: "name", label: "الاسم" }, { key: "vat_number", label: "الرقم الضريبي" }, { key: "city", label: "المدينة" }, { key: "phone", label: "الجوال" }],
+  excel: "customers",
+  columns: [{ key: "name", label: "الاسم" }, { key: "vat_number", label: "الرقم الضريبي" }, { key: "city", label: "المدينة" }, { key: "phone", label: "الجوال" },
+    { label: "الرصيد", num: true, render: (o) => `<strong>${money(o.balance)}</strong>` }],
+  rowActions: (o) => can("sales") ? `<a class="btn sm" href="#/statement/customer/${o.id}">كشف حساب</a>` : "",
   formHtml: (o) => `<div class="grid g2">
     ${field("name", "الاسم *", o.name, "required")}
     <div><label>النوع</label><select name="kind"><option value="business">منشأة</option><option value="individual" ${o.kind === "individual" ? "selected" : ""}>فرد</option></select></div>
@@ -337,7 +367,7 @@ const pageCustomers = crudPage({
 });
 
 const pageProducts = crudPage({
-  title: "المنتجات والخدمات", path: "products",
+  title: "المنتجات والخدمات", path: "products", excel: "products",
   columns: [{ key: "name", label: "الاسم" }, { key: "sku", label: "الرمز" }, { label: "السعر", num: true, render: (o) => money(o.unit_price) },
     { label: "الضريبة", render: (o) => o.tax_category === "S" ? `${o.tax_percent}%` : esc(META.tax_categories[o.tax_category]) },
     { label: "المخزون", num: true, render: (o) => o.track_stock ? o.stock_qty : "—" }],
@@ -354,33 +384,94 @@ const pageProducts = crudPage({
   toBody: (d) => ({ ...d, tax_percent: d.tax_category === "S" ? 15 : 0 }),
 });
 
+const pageSuppliers = crudPage({
+  title: "الموردون", path: "suppliers", excel: "suppliers",
+  columns: [{ key: "name", label: "الاسم" }, { key: "vat_number", label: "الرقم الضريبي" }, { key: "city", label: "المدينة" }, { key: "phone", label: "الجوال" },
+    { label: "مدة السداد", render: (o) => `${o.payment_terms_days} يومًا` }, { label: "الرصيد المستحق له", num: true, render: (o) => `<strong>${money(o.balance)}</strong>` }],
+  rowActions: (o) => can("sales") ? `<a class="btn sm" href="#/statement/supplier/${o.id}">كشف حساب</a>` : "",
+  formHtml: (o) => `<div class="grid g2">
+    ${field("name", "الاسم *", o.name, "required")}${field("vat_number", "الرقم الضريبي", o.vat_number, 'maxlength="15"')}
+    ${field("crn", "السجل التجاري", o.crn)}${field("payment_terms_days", "مدة السداد (أيام)", o.payment_terms_days ?? 30, 'type="number" min="0"')}
+    ${field("street", "الشارع", o.street)}${field("building_number", "رقم المبنى", o.building_number, 'maxlength="4"')}
+    ${field("district", "الحي", o.district)}${field("city", "المدينة", o.city)}
+    ${field("postal_code", "الرمز البريدي", o.postal_code)}${field("country", "الدولة", o.country || "SA", 'maxlength="2"')}
+    ${field("phone", "الجوال", o.phone)}${field("email", "البريد الإلكتروني", o.email, 'type="email"')}</div>`,
+  toBody: (d) => ({ ...d, payment_terms_days: Number(d.payment_terms_days || 0) }),
+});
+
+function importModal(entity, title, onDone) {
+  modal(`<h2>استيراد ${title} من Excel</h2>
+    <ol class="muted" style="line-height:1.9">
+      <li>نزّل <a href="/api/excel/${entity}/template">النموذج الجاهز</a> واملأه، أو استخدم ملفك (بنفس عناوين الأعمدة).</li>
+      <li>اختر الملف ثم اضغط «فحص» لمراجعة الأخطاء قبل الحفظ.</li>
+      <li>السجلات الموجودة مسبقًا (بنفس الرقم الضريبي أو الاسم${entity === "products" ? " أو الرمز/الباركود" : ""}) تُحدّث ولا تتكرر.</li>
+    </ol>
+    <input type="file" id="impFile" accept=".xlsx,.csv">
+    <div id="impRes" style="margin-top:12px"></div>
+    <div class="row-actions" style="margin-top:12px"><button class="btn" id="impCheck">فحص</button>
+      <button class="btn primary hidden" id="impGo">استيراد</button><button class="btn" onclick="closeModal()">إغلاق</button></div>`);
+  const send = async (dry) => {
+    const f = $("#impFile").files[0];
+    if (!f) return toast("اختر ملفًا");
+    const fd = new FormData(); fd.append("file", f);
+    const res = await fetch(`/api/excel/${entity}/import?dry_run=${dry}`, { method: "POST", body: fd });
+    const r = await res.json();
+    if (!res.ok) { $("#impRes").innerHTML = errBox(r.errors || [r.detail || "خطأ"]); return; }
+    if (r.errors?.length) {
+      $("#impRes").innerHTML = `<div class="alert bad"><strong>يوجد ${r.errors.length} صف به أخطاء:</strong><ul>${r.errors.slice(0, 30).map((e) =>
+        `<li>الصف ${e.row}: ${e.messages.map(esc).join("، ")}</li>`).join("")}</ul></div>`;
+      $("#impGo").classList.add("hidden");
+    } else if (dry) {
+      $("#impRes").innerHTML = `<div class="alert ok">الملف سليم: ${r.valid} سجل جاهز للاستيراد.</div>`;
+      $("#impGo").classList.remove("hidden");
+    } else {
+      $("#impRes").innerHTML = `<div class="alert ok">تم الاستيراد: ${r.created} جديد، ${r.updated} محدّث.</div>`;
+      $("#impGo").classList.add("hidden"); onDone();
+    }
+  };
+  $("#impCheck").onclick = () => send(true);
+  $("#impGo").onclick = () => send(false);
+  $("#impFile").onchange = () => { $("#impGo").classList.add("hidden"); $("#impRes").innerHTML = ""; };
+}
+
 // ------------------------------------------------------------ المشتريات
 async function pagePurchases() {
-  const [list, accounts] = await Promise.all([api("/api/purchases"), api("/api/accounts")]);
+  const [list, accounts, suppliers] = await Promise.all([api("/api/purchases"), api("/api/accounts"), api("/api/suppliers")]);
   const expAcc = accounts.filter((a) => a.type === "expense" || a.type === "asset");
   app.innerHTML = `
     <div class="toolbar"><h1>المشتريات والمصروفات</h1></div>
     <div class="card"><h2>تسجيل فاتورة مشتريات / مصروف</h2><div id="pErr"></div>
       <form id="pForm" class="grid g4">
-        ${field("date", "التاريخ", today(), 'type="date" required')}${field("supplier_name", "المورد *", "", "required")}
+        ${field("date", "التاريخ", today(), 'type="date" required')}
+        <div><label>المورد</label><select name="supplier_id"><option value="">— مورد غير مسجل —</option>
+          ${suppliers.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select></div>
+        <div id="supName">${field("supplier_name", "اسم المورد", "")}</div>
         ${field("supplier_vat", "الرقم الضريبي للمورد", "", 'maxlength="15"')}${field("reference", "رقم فاتورة المورد")}
         <div><label>الحساب</label><select name="account_id">${expAcc.map((a) => `<option value="${a.id}" ${a.code === "5206" ? "selected" : ""}>${a.code} ${esc(a.name)}</option>`).join("")}</select></div>
         ${field("net", "المبلغ قبل الضريبة", "0", 'type="number" step="0.01" min="0" id="pNet"')}
         ${field("vat", "ضريبة المدخلات", "0", 'type="number" step="0.01" min="0" id="pVat"')}
         <div><label><input type="checkbox" name="paid" checked style="width:auto"> مدفوعة نقدًا</label></div>
+        <div class="credit-only hidden">${field("due_date", "تاريخ الاستحقاق (اختياري)", "", 'type="date"')}</div>
         <div style="grid-column: 1 / -1">${field("description", "البيان")}</div>
         <div><button class="btn primary">حفظ</button></div>
       </form></div>
     <div class="card table-wrap"><table>
-      <thead><tr><th>التاريخ</th><th>المورد</th><th>المرجع</th><th>الحساب</th><th class="num">الصافي</th><th class="num">الضريبة</th><th class="num">الإجمالي</th></tr></thead>
+      <thead><tr><th>التاريخ</th><th>المورد</th><th>المرجع</th><th>الحساب</th><th class="num">الصافي</th><th class="num">الضريبة</th><th class="num">الإجمالي</th><th>السداد</th><th></th></tr></thead>
       <tbody>${list.map((p) => `<tr><td>${p.date}</td><td>${esc(p.supplier_name)}</td><td>${esc(p.reference)}</td><td>${esc(p.account_name)}</td>
-        <td class="num">${money(p.net)}</td><td class="num">${money(p.vat)}</td><td class="num">${money(p.total)}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد مشتريات</td></tr>`}</tbody>
+        <td class="num">${money(p.net)}</td><td class="num">${money(p.vat)}</td><td class="num">${money(p.total)}</td>
+        <td>${pbadge(p.payment_state)}${p.payment_state === "partial" ? `<div class="muted" style="font-size:12px">المتبقي ${money(p.outstanding)}</div>` : ""}</td>
+        <td>${p.outstanding > 0 && p.supplier_id && can("sales") ? `<button class="btn sm" data-pay="${p.supplier_id}">سداد</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="9" class="muted">لا توجد مشتريات</td></tr>`}</tbody>
     </table></div>`;
+  const pf = $("#pForm");
+  pf.supplier_id.onchange = () => $("#supName").classList.toggle("hidden", !!pf.supplier_id.value);
+  pf.paid.onchange = () => $(".credit-only", pf).classList.toggle("hidden", pf.paid.checked);
+  app.querySelectorAll("[data-pay]").forEach((b) => b.onclick = () => voucherModal("payment", { partyId: Number(b.dataset.pay), onDone: pagePurchases }));
   $("#pNet").oninput = () => { $("#pVat").value = (Math.round(Number($("#pNet").value) * 15) / 100).toFixed(2); };
   $("#pForm").onsubmit = async (e) => {
     e.preventDefault();
     const d = formData(e.target);
-    try { await api("/api/purchases", { method: "POST", body: { ...d, account_id: Number(d.account_id) } }); toast("تم الحفظ وترحيل القيد"); pagePurchases(); }
+    const body = { ...d, account_id: Number(d.account_id), supplier_id: d.supplier_id ? Number(d.supplier_id) : null, due_date: d.due_date || null };
+    try { await api("/api/purchases", { method: "POST", body }); toast("تم الحفظ وترحيل القيد"); pagePurchases(); }
     catch (err) { $("#pErr").innerHTML = errBox(err.errors); }
   };
 }
@@ -438,7 +529,7 @@ async function pageReports(tab = "vat") {
   const defFrom = `${qStart.getFullYear()}-${String(qStart.getMonth() + 1).padStart(2, "0")}-01`;
   app.innerHTML = `
     <h1>التقارير</h1>
-    <div class="tabs no-print">${[["vat", "إقرار ضريبة القيمة المضافة"], ["tb", "ميزان المراجعة"], ["is", "قائمة الدخل"], ["bs", "الميزانية العمومية"]]
+    <div class="tabs no-print">${[["vat", "إقرار ضريبة القيمة المضافة"], ["tb", "ميزان المراجعة"], ["is", "قائمة الدخل"], ["bs", "الميزانية العمومية"], ["ar", "أعمار ديون العملاء"], ["ap", "أعمار مستحقات الموردين"]]
       .map(([k, v]) => `<button data-tab="${k}" class="${k === tab ? "active" : ""}">${v}</button>`).join("")}</div>
     <div class="card no-print grid g4">${field("from", "من", defFrom, 'type="date" id="rFrom"')}${field("to", "إلى", today(), 'type="date" id="rTo"')}
       <div style="align-self:end" class="row-actions"><button class="btn primary" id="rRun">عرض</button><button class="btn" onclick="print()">طباعة</button></div></div>
@@ -457,6 +548,15 @@ async function pageReports(tab = "vat") {
         <tr><td>7</td><td>المشتريات الخاضعة للنسبة الأساسية</td><td class="num">${money(r.purchases.net)}</td><td class="num">0.00</td><td class="num">${money(r.purchases.vat)}</td></tr>
         </tbody><tfoot><tr><td></td><td>صافي الضريبة المستحقة</td><td colspan="3" class="num">${money(r.net_vat_due)} ر.س</td></tr></tfoot></table>
         <p class="muted">تقرير مساعد لتعبئة الإقرار في بوابة الهيئة. راجع الأرقام مع محاسبك قبل التقديم.</p></div>`;
+    } else if (tab === "ar" || tab === "ap") {
+      const r = await api(`/api/reports/aging?kind=${tab === "ar" ? "customer" : "supplier"}&as_of=${t}`);
+      const link = tab === "ar" ? "customer" : "supplier";
+      out.innerHTML = `<div class="card table-wrap"><h2>${tab === "ar" ? "أعمار ديون العملاء" : "أعمار مستحقات الموردين"} حتى ${r.as_of}</h2><table>
+        <thead><tr><th>${tab === "ar" ? "العميل" : "المورد"}</th>${r.buckets.map(([, l]) => `<th class="num">${l}</th>`).join("")}<th class="num">الإجمالي</th></tr></thead>
+        <tbody>${r.rows.map((x) => `<tr><td><a href="#/statement/${link}/${x.id}">${esc(x.name)}</a></td>${r.buckets.map(([k]) => `<td class="num">${x[k] ? money(x[k]) : "—"}</td>`).join("")}<td class="num"><strong>${money(x.total)}</strong></td></tr>`).join("")
+          || `<tr><td colspan="7" class="muted">لا توجد مبالغ مستحقة</td></tr>`}</tbody>
+        <tfoot><tr><td>الإجمالي</td>${r.buckets.map(([k]) => `<td class="num">${money(r.totals[k])}</td>`).join("")}<td class="num">${money(r.totals.total)}</td></tr></tfoot></table>
+        <p class="muted">الأعمار محسوبة من تاريخ الاستحقاق (أو تاريخ الفاتورة إن لم يُحدد).</p></div>`;
     } else if (tab === "tb") {
       const r = await api(`/api/reports/trial-balance?date_from=${f}&date_to=${t}`);
       out.innerHTML = `<div class="card table-wrap"><h2>ميزان المراجعة</h2><table><thead><tr><th>الرمز</th><th>الحساب</th><th class="num">مدين</th><th class="num">دائن</th><th class="num">رصيد مدين</th><th class="num">رصيد دائن</th></tr></thead>
@@ -476,6 +576,236 @@ async function pageReports(tab = "vat") {
   };
   $("#rRun").onclick = run;
   run();
+}
+
+// ------------------------------------------------------------ سندات القبض والصرف
+const VKIND = { receipt: "سند قبض", payment: "سند صرف" };
+const VMETHOD = { cash: "نقدًا", bank: "تحويل بنكي", card: "بطاقة" };
+
+async function pageVouchers(kind = "receipt") {
+  const list = await api(`/api/vouchers?kind=${kind}`);
+  app.innerHTML = `
+    <div class="toolbar"><h1>سندات القبض والصرف</h1>
+      <div class="row-actions"><button class="btn primary" id="newV">+ ${VKIND[kind]} جديد</button></div></div>
+    <div class="tabs"><button class="${kind === "receipt" ? "active" : ""}" data-k="receipt">سندات القبض (من العملاء)</button>
+      <button class="${kind === "payment" ? "active" : ""}" data-k="payment">سندات الصرف (للموردين)</button></div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th>الرقم</th><th>التاريخ</th><th>${kind === "receipt" ? "العميل" : "المورد"}</th><th>الطريقة</th><th class="num">المبلغ</th><th>الفواتير المسددة</th><th></th></tr></thead>
+      <tbody>${list.map((v) => `<tr><td>${esc(v.number)}</td><td>${v.date}</td><td>${esc(v.party_name)}</td><td>${VMETHOD[v.method] || v.method}</td>
+        <td class="num">${money(v.amount)}</td>
+        <td>${v.allocations.map((a) => `${esc(a.number)} (${money(a.amount)})`).join("، ") || "—"}${v.unallocated > 0 ? ` <span class="badge b-info">دفعة مقدمة ${money(v.unallocated)}</span>` : ""}</td>
+        <td><a class="btn sm" href="#/voucher/${v.id}">عرض وطباعة</a></td></tr>`).join("") || `<tr><td colspan="7" class="muted">لا توجد سندات</td></tr>`}</tbody>
+    </table></div>`;
+  app.querySelectorAll("[data-k]").forEach((b) => b.onclick = () => pageVouchers(b.dataset.k));
+  $("#newV").onclick = () => voucherModal(kind, { onDone: () => pageVouchers(kind) });
+}
+
+async function voucherModal(kind, { partyId = null, onDone } = {}) {
+  const isR = kind === "receipt";
+  const parties = await api(isR ? "/api/customers" : "/api/suppliers");
+  modal(`<h2>${VKIND[kind]} ${isR ? "من عميل" : "إلى مورد"}</h2><div id="mErr"></div>
+    <form id="vForm" class="grid g2">
+      <div><label>${isR ? "العميل" : "المورد"}</label><select name="party" required><option value="">— اختر —</option>
+        ${parties.map((p) => `<option value="${p.id}" ${p.id === partyId ? "selected" : ""}>${esc(p.name)} (الرصيد ${money(p.balance)})</option>`).join("")}</select></div>
+      ${field("date", "التاريخ", today(), 'type="date" required')}
+      ${field("amount", "المبلغ", "", 'type="number" step="0.01" min="0.01" required id="vAmount"')}
+      <div><label>طريقة الدفع</label><select name="method">${Object.entries(VMETHOD).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div>
+      ${field("reference", "المرجع (رقم الشيك/الحوالة)")}${field("notes", "ملاحظات")}
+      <div style="grid-column:1/-1"><h3 style="margin:8px 0">توزيع المبلغ على الفواتير المستحقة</h3><div id="vDocs" class="muted">اختر ${isR ? "العميل" : "المورد"} لعرض فواتيره المستحقة</div></div>
+      <div class="row-actions" style="grid-column:1/-1"><button class="btn primary">حفظ السند</button><button type="button" class="btn" onclick="closeModal()">إلغاء</button></div>
+    </form>`);
+  const f = $("#vForm");
+  let docs = [];
+  const fifo = () => {
+    let rem = Number(f.amount.value || 0);
+    document.querySelectorAll(".v-alloc").forEach((inp) => {
+      const o = Number(inp.dataset.max), a = Math.min(rem, o);
+      inp.value = a > 0 ? a.toFixed(2) : ""; rem = Math.round((rem - a) * 100) / 100;
+    });
+    sumUp();
+  };
+  const sumUp = () => {
+    const tot = [...document.querySelectorAll(".v-alloc")].reduce((t, i) => t + Number(i.value || 0), 0);
+    const rest = Number(f.amount.value || 0) - tot;
+    const el = $("#vRest");
+    if (el) el.innerHTML = rest > 0.004 ? `غير موزع: <strong>${money(rest)}</strong> (يُسجل دفعة مقدمة)` : rest < -0.004 ? `<span style="color:var(--bad)">التوزيع أكبر من المبلغ بـ ${money(-rest)}</span>` : "تم توزيع المبلغ بالكامل ✓";
+  };
+  const loadDocs = async () => {
+    if (!f.party.value) { $("#vDocs").innerHTML = ""; return; }
+    docs = await api(isR ? `/api/customers/${f.party.value}/open-invoices` : `/api/suppliers/${f.party.value}/open-purchases`);
+    $("#vDocs").innerHTML = docs.length ? `<table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الاستحقاق</th><th class="num">الإجمالي</th><th class="num">المتبقي</th><th style="width:130px">المسدد الآن</th></tr></thead>
+      <tbody>${docs.map((d) => `<tr><td>${esc(d.number)}</td><td>${d.date}</td><td>${d.due_date || "—"}</td><td class="num">${money(d.total)}</td><td class="num">${money(d.outstanding)}</td>
+        <td><input class="v-alloc" type="number" step="0.01" min="0" max="${d.outstanding}" data-id="${d.id}" data-max="${d.outstanding}"></td></tr>`).join("")}</tbody></table>
+      <p id="vRest" class="muted"></p>` : `<p class="muted">لا توجد فواتير مستحقة؛ سيُسجل المبلغ دفعة مقدمة على الحساب.</p>`;
+    if (!f.amount.value && docs.length) f.amount.value = docs.reduce((t, d) => t + d.outstanding, 0).toFixed(2);
+    document.querySelectorAll(".v-alloc").forEach((i) => i.oninput = sumUp);
+    fifo();
+  };
+  f.party.onchange = () => { f.amount.value = ""; loadDocs(); };
+  f.amount.oninput = fifo;
+  if (partyId) loadDocs();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(f);
+    const allocations = [...document.querySelectorAll(".v-alloc")].filter((i) => Number(i.value) > 0).map((i) => ({ id: Number(i.dataset.id), amount: Number(i.value) }));
+    const body = { kind, date: d.date, amount: Number(d.amount), method: d.method, reference: d.reference, notes: d.notes,
+      [isR ? "customer_id" : "supplier_id"]: Number(d.party), allocations: docs.length ? allocations : null };
+    try { const v = await api("/api/vouchers", { method: "POST", body }); closeModal(); toast(`تم حفظ ${v.number}`); onDone?.(); }
+    catch (err) { $("#mErr").innerHTML = errBox(err.errors); }
+  };
+}
+
+async function pageVoucher(id) {
+  const v = await api(`/api/vouchers/${id}`);
+  const c = v.company;
+  app.innerHTML = `
+    <div class="toolbar no-print"><h1>${VKIND[v.kind]} ${esc(v.number)}</h1>
+      <div class="row-actions"><button class="btn primary" onclick="print()">طباعة</button><a class="btn" href="#/vouchers">رجوع</a></div></div>
+    <div class="inv-paper" style="max-width:720px">
+      <div class="inv-head"><div><h2>${VKIND[v.kind]}</h2><div class="muted">${esc(c.name)} — الرقم الضريبي ${esc(c.vat_number)}</div></div>
+        <div class="kv"><span>رقم السند</span><span>${esc(v.number)}</span><span>التاريخ</span><span>${v.date}</span></div></div>
+      <div class="kv" style="grid-template-columns:180px 1fr; font-size:15px; gap:10px">
+        <span>${v.kind === "receipt" ? "استلمنا من" : "صرفنا إلى"}</span><strong>${esc(v.party_name)}</strong>
+        <span>مبلغ وقدره</span><strong>${money(v.amount)} ر.س</strong>
+        <span>طريقة الدفع</span><span>${VMETHOD[v.method] || v.method}${v.reference ? ` — مرجع ${esc(v.reference)}` : ""}</span>
+        <span>وذلك عن</span><span>${v.allocations.length ? "سداد " + v.allocations.map((a) => `${esc(a.number)} (${money(a.amount)})`).join("، ") : "دفعة على الحساب"}${v.unallocated > 0 && v.allocations.length ? ` + دفعة مقدمة ${money(v.unallocated)}` : ""}</span>
+        ${v.notes ? `<span>ملاحظات</span><span>${esc(v.notes)}</span>` : ""}
+      </div>
+      <div class="grid g2" style="margin-top:60px; text-align:center"><div>المستلم<br><br>..................</div><div>المحاسب<br><br>..................</div></div>
+    </div>`;
+}
+
+// ------------------------------------------------------------ كشف الحساب
+async function pageStatement() {
+  const parts = location.hash.split("?")[0].split("/");          // #/statement/customer/5?from=..&to=..
+  const kind = parts[2] === "supplier" ? "supplier" : "customer", id = parts[3];
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const qs = new URLSearchParams();
+  if (params.get("from")) qs.set("date_from", params.get("from"));
+  if (params.get("to")) qs.set("date_to", params.get("to"));
+  const pid = id;
+  const st = await api(`/api/${kind === "supplier" ? "suppliers" : "customers"}/${pid}/statement?${qs}`);
+  const p = st.party, c = st.company;
+  const SRC = { invoice: "invoice", voucher: "voucher" };
+  app.innerHTML = `
+    <div class="toolbar no-print"><h1>كشف حساب ${kind === "supplier" ? "مورد" : "عميل"}</h1>
+      <div class="row-actions">
+        <input type="date" id="sFrom" value="${params.get("from") || ""}" style="width:auto"><input type="date" id="sTo" value="${params.get("to") || ""}" style="width:auto">
+        <button class="btn" id="sGo">عرض</button>
+        ${kind === "customer" ? `<button class="btn primary" id="sPay">تسجيل تحصيل</button>` : `<button class="btn primary" id="sPay">تسجيل سداد</button>`}
+        <button class="btn" onclick="print()">طباعة</button></div></div>
+    <div class="inv-paper">
+      <div class="inv-head"><div><h2>كشف حساب</h2><div class="kv">
+        <span>${kind === "supplier" ? "المورد" : "العميل"}</span><strong>${esc(p.name)}</strong>
+        ${p.vat_number ? `<span>الرقم الضريبي</span><span>${esc(p.vat_number)}</span>` : ""}
+        <span>الفترة</span><span>${st.date_from || "من البداية"} — ${st.date_to || "حتى اليوم"}</span></div></div>
+        <div class="muted" style="text-align:left">${esc(c.name)}<br>${esc(c.vat_number)}</div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>التاريخ</th><th>البيان</th><th class="num">مدين</th><th class="num">دائن</th><th class="num">الرصيد</th></tr></thead>
+        <tbody><tr><td></td><td><strong>الرصيد الافتتاحي</strong></td><td></td><td></td><td class="num"><strong>${money(st.opening_balance)}</strong></td></tr>
+          ${st.rows.map((r) => `<tr><td>${r.date}</td><td>${SRC[r.source] && r.source_id ? `<a href="#/${SRC[r.source]}/${r.source_id}">${esc(r.description)}</a>` : esc(r.description)}</td>
+            <td class="num">${r.debit ? money(r.debit) : ""}</td><td class="num">${r.credit ? money(r.credit) : ""}</td><td class="num">${money(r.balance)}</td></tr>`).join("")}</tbody>
+        <tfoot><tr><td></td><td>الإجمالي / الرصيد الختامي</td><td class="num">${money(st.total_debit)}</td><td class="num">${money(st.total_credit)}</td><td class="num">${money(st.closing_balance)} ر.س</td></tr></tfoot>
+      </table></div>
+      <p class="muted">${kind === "supplier" ? "الرصيد الموجب = مستحق للمورد." : "الرصيد الموجب = مستحق على العميل."}</p>
+    </div>`;
+  $("#sGo").onclick = () => { location.hash = `#/statement/${kind}/${pid}?from=${$("#sFrom").value}&to=${$("#sTo").value}`; };
+  $("#sPay").onclick = () => voucherModal(kind === "supplier" ? "payment" : "receipt", { partyId: Number(pid), onDone: router });
+}
+
+// ------------------------------------------------------------ عروض الأسعار
+const QSTATUS = { draft: ["مسودة", "b-muted"], sent: ["مُرسل", "b-info"], accepted: ["مقبول", "b-ok"], rejected: ["مرفوض", "b-bad"], invoiced: ["تمت فوترته", "b-ok"] };
+const qbadge = (s) => { const [t, c] = QSTATUS[s] || [s, "b-muted"]; return `<span class="badge ${c}">${t}</span>`; };
+
+async function pageQuotations() {
+  const list = await api("/api/quotations");
+  app.innerHTML = `
+    <div class="toolbar"><h1>عروض الأسعار</h1><a class="btn primary" href="#/quotation-form">+ عرض سعر جديد</a></div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th>الرقم</th><th>العميل</th><th>التاريخ</th><th>صالح حتى</th><th class="num">الإجمالي</th><th>الحالة</th><th></th></tr></thead>
+      <tbody>${list.map((q) => `<tr><td><a href="#/quotation/${q.id}">${esc(q.number)}</a></td><td>${esc(q.customer_name)}</td><td>${q.date}</td>
+        <td>${q.valid_until || "—"}${q.valid_until && q.valid_until < today() && !["invoiced", "rejected"].includes(q.status) ? ` <span class="badge b-warn">منتهي</span>` : ""}</td>
+        <td class="num">${money(q.total)}</td><td>${qbadge(q.status)}</td><td><a class="btn sm" href="#/quotation/${q.id}">عرض</a></td></tr>`).join("")
+        || `<tr><td colspan="7" class="muted">لا توجد عروض أسعار</td></tr>`}</tbody>
+    </table></div>`;
+}
+
+async function pageQuotationForm(id) {
+  const [customers, products, q] = await Promise.all([api("/api/customers"), api("/api/products"), id ? api(`/api/quotations/${id}`) : null]);
+  app.innerHTML = `
+    <h1>${q ? `تعديل عرض السعر ${esc(q.number)}` : "عرض سعر جديد"}</h1><div id="errs"></div>
+    <form id="qForm">
+      <div class="card grid g4">
+        <div><label>العميل</label><select name="customer_id"><option value="">— بدون عميل —</option>
+          ${customers.map((c) => `<option value="${c.id}" ${q?.customer_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>
+        ${field("date", "التاريخ", q?.date || today(), 'type="date"')}${field("valid_until", "صالح حتى", q?.valid_until || "", 'type="date"')}
+        <div><label>الحالة</label><select name="status">${Object.entries(QSTATUS).filter(([k]) => k !== "invoiced").map(([k, [t]]) => `<option value="${k}" ${q?.status === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+        <div style="grid-column:1/-1">${field("notes", "ملاحظات", q?.notes || "")}</div>
+        <div style="grid-column:1/-1"><label>الشروط والأحكام</label><textarea name="terms" rows="3">${esc(q?.terms || "الأسعار بالريال السعودي وتشمل ضريبة القيمة المضافة 15%.\nالعرض صالح للمدة المحددة أعلاه.")}</textarea></div>
+      </div>
+      <div class="card">
+        <div class="toolbar"><h2>البنود</h2><button type="button" class="btn sm" id="addLine">+ إضافة بند</button></div>
+        <div class="table-wrap"><table class="lines-table">
+          <thead><tr><th style="width:24%">الصنف</th><th>الوصف</th><th style="width:90px">الكمية</th><th style="width:110px">السعر</th><th style="width:90px">خصم</th><th style="width:150px">الضريبة</th><th class="num">الإجمالي</th><th></th></tr></thead>
+          <tbody id="qLines"></tbody></table></div>
+        <div class="totals" id="qTotals"></div>
+      </div>
+      <div class="row-actions"><button class="btn primary" id="qSave">حفظ عرض السعر</button><a class="btn" href="#/quotations">إلغاء</a></div>
+    </form>`;
+  const read = mountLines("#qLines", "#qTotals", products, q?.lines || []);
+  $("#addLine").onclick = () => read.add();
+  $("#qForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(e.target);
+    const body = { ...d, customer_id: d.customer_id ? Number(d.customer_id) : null, date: d.date || null, valid_until: d.valid_until || null, lines: read() };
+    try { const r = await api(`/api/quotations${q ? "/" + q.id : ""}`, { method: q ? "PUT" : "POST", body }); toast(`تم حفظ ${r.number}`); location.hash = `#/quotation/${r.id}`; }
+    catch (err) { $("#errs").innerHTML = errBox(err.errors); window.scrollTo(0, 0); }
+  };
+}
+
+async function pageQuotation(id) {
+  const [q, units] = await Promise.all([api(`/api/quotations/${id}`), api("/api/units")]);
+  const c = q.company, cu = q.customer;
+  app.innerHTML = `
+    <div class="toolbar no-print"><h1>${esc(q.number)} ${qbadge(q.status)}</h1>
+      <div class="row-actions">
+        ${q.status !== "invoiced" ? `<button class="btn primary" id="convBtn">تحويل إلى فاتورة</button><a class="btn" href="#/quotation-form/${q.id}">تعديل</a>` : `<a class="btn primary" href="#/invoice/${q.invoice_id}">عرض الفاتورة</a>`}
+        <button class="btn" onclick="print()">طباعة</button><a class="btn" href="#/quotations">رجوع</a></div></div>
+    <div class="inv-paper">
+      <div class="inv-head"><div><h2>عرض سعر</h2><div class="kv">
+        <span>رقم العرض</span><span>${esc(q.number)}</span><span>التاريخ</span><span>${q.date}</span><span>صالح حتى</span><span>${q.valid_until || "—"}</span></div></div>
+        <div style="text-align:left"><strong>${esc(c.name)}</strong><br>الرقم الضريبي ${esc(c.vat_number)}<br>${esc([c.street, c.district, c.city].filter(Boolean).join("، "))}</div></div>
+      ${cu ? `<p><strong>السادة/</strong> ${esc(cu.name)}${cu.vat_number ? ` — الرقم الضريبي ${esc(cu.vat_number)}` : ""}</p>` : ""}
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>البند</th><th class="num">الكمية</th><th class="num">السعر</th><th class="num">الخصم</th><th class="num">الصافي</th><th class="num">الضريبة</th><th class="num">الإجمالي</th></tr></thead>
+        <tbody>${q.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td class="num">${l.quantity}</td><td class="num">${money(l.unit_price)}</td><td class="num">${money(l.discount)}</td>
+          <td class="num">${money(l.net)}</td><td class="num">${money(l.vat)}</td><td class="num">${money(l.net + l.vat)}</td></tr>`).join("")}</tbody></table></div>
+      <div class="totals" style="margin-top:14px">
+        <div><span>الإجمالي قبل الضريبة</span><span>${money(q.subtotal)}</span></div><div><span>ضريبة القيمة المضافة</span><span>${money(q.vat_total)}</span></div>
+        <div class="grand"><span>الإجمالي</span><span>${money(q.total)} ر.س</span></div></div>
+      ${q.notes ? `<p>${esc(q.notes)}</p>` : ""}${q.terms ? `<h3>الشروط والأحكام</h3><p style="white-space:pre-line">${esc(q.terms)}</p>` : ""}
+    </div>`;
+  const cb = $("#convBtn");
+  if (cb) cb.onclick = () => {
+    modal(`<h2>تحويل ${esc(q.number)} إلى فاتورة</h2><div id="mErr"></div><form id="cvForm" class="grid g2">
+      <div><label>نوع الفاتورة</label><select name="subtype"><option value="standard" ${cu?.vat_number ? "selected" : ""}>ضريبية (B2B)</option><option value="simplified" ${cu?.vat_number ? "" : "selected"}>مبسطة (B2C)</option></select></div>
+      <div><label>وحدة الفوترة</label><select name="egs_unit_id">${units.filter((u) => u.active).map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></div>
+      <div><label>طريقة الدفع</label><select name="payment_means">${Object.entries(META.payment_means).map(([k, v]) => `<option value="${k}" ${k === "30" ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div><label><input type="checkbox" name="paid" style="width:auto"> مدفوعة (غير آجلة)</label></div>
+      <div class="credit-only">${field("due_date", "تاريخ الاستحقاق (افتراضي 30 يومًا)", "", 'type="date"')}</div>
+      <p class="muted" style="grid-column:1/-1">ستُصدر الفاتورة وتوقَّع وتُرسل للهيئة (إن كانت الوحدة مربوطة)، ولا يمكن التراجع عن ذلك.</p>
+      <div class="row-actions" style="grid-column:1/-1"><button class="btn primary">إصدار الفاتورة</button><button type="button" class="btn" onclick="closeModal()">إلغاء</button></div></form>`);
+    const f = $("#cvForm");
+    f.paid.onchange = () => $(".credit-only", f).classList.toggle("hidden", f.paid.checked);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const d = formData(f);
+      try {
+        const inv = await api(`/api/quotations/${q.id}/convert`, { method: "POST", body: { ...d, egs_unit_id: Number(d.egs_unit_id), due_date: d.due_date || null } });
+        closeModal(); toast(`تم إصدار ${inv.number}`); location.hash = `#/invoice/${inv.id}`;
+      } catch (err) { $("#mErr").innerHTML = errBox(err.errors); }
+    };
+  };
 }
 
 // ------------------------------------------------------------ الربط مع الهيئة والفروع
@@ -778,6 +1108,8 @@ async function loadUser() {
   $("#pwBtn").onclick = changePassword;
 }
 const routes = { dashboard: pageDashboard, pos: pagePos, invoices: pageInvoices, "new-invoice": pageNewInvoice, invoice: pageInvoice,
+  quotations: pageQuotations, "quotation-form": pageQuotationForm, quotation: pageQuotation, vouchers: () => pageVouchers(), voucher: pageVoucher,
+  statement: pageStatement, suppliers: pageSuppliers,
   receipt: pageReceipt, customers: pageCustomers, products: pageProducts, purchases: pagePurchases, journal: pageJournal,
   accounts: pageAccounts, reports: () => pageReports(), zatca: pageZatca, users: () => pageUsers() };
 async function router() {
